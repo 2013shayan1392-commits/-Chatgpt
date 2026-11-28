@@ -327,6 +327,7 @@ class CleanKillAppsActivity : ComponentActivity() {
                     serviceMessage = statusMessage.value,
                     backupMessage = backupMessage.value,
                     accessibilityRunning = accessibilityRunning.value,
+                    widgetCloseAll = intent.getBooleanExtra(EXTRA_WIDGET_CLOSE_ALL, false),
                     theme = theme,
                     language = language,
                     onTheme = {
@@ -369,6 +370,10 @@ class CleanKillAppsActivity : ComponentActivity() {
         super.onResume()
         refreshTick.value += 1
     }
+
+    companion object {
+        const val EXTRA_WIDGET_CLOSE_ALL = "com.shayan.apphub.killapps.EXTRA_WIDGET_CLOSE_ALL"
+    }
 }
 
 @Composable
@@ -378,6 +383,7 @@ private fun KillAppsMainScreen(
     serviceMessage: String,
     backupMessage: String,
     accessibilityRunning: Boolean,
+    widgetCloseAll: Boolean,
     theme: String,
     language: String,
     onTheme: (String) -> Unit,
@@ -429,6 +435,8 @@ private fun KillAppsMainScreen(
     var showAllSystem by remember { mutableStateOf(false) }
     var operationRunning by remember { mutableStateOf(false) }
     var shizukuRunning by remember { mutableStateOf(false) }
+    var cancelDirectAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var widgetCloseHandled by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var resultShown by remember { mutableStateOf(false) }
     var resultTitle by remember { mutableStateOf("") }
@@ -586,6 +594,8 @@ private fun KillAppsMainScreen(
     }
 
     fun finishOperation(succeeded: Set<String>, failedNow: Set<String>, label: String) {
+        CleanKillAppsProgressWindow.dismiss()
+        cancelDirectAction = null
         val processed = succeeded + failedNow
         failures = (failures - processed) + failedNow
         store.setSet("failed", failures)
@@ -623,31 +633,91 @@ private fun KillAppsMainScreen(
             operationRunning = true
             shizukuRunning = true
             notice = tr("Closing apps with Shizuku...", "در حال بستن برنامه‌ها با Shizuku...")
+            val orderedPackages = eligible.sorted()
+            val labels = apps.associate { it.packageName to it.label }
             val succeeded = linkedSetOf<String>()
-            fun finish(failedNow: Set<String>) {
-                finishOperation(succeeded.toSet(), failedNow, label)
+            val failedNow = linkedSetOf<String>()
+            val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+            cancelDirectAction = { cancelled.set(true) }
+            val overlayVisible = showProgress && overlayAllowed &&
+                CleanKillAppsProgressWindow.show(
+                    context.applicationContext,
+                    orderedPackages.size,
+                    onCancel = { cancelled.set(true) }
+                )
+
+            fun finishDirect() {
+                CleanKillAppsProgressWindow.update(
+                    completed = succeeded.size + failedNow.size,
+                    total = orderedPackages.size,
+                    appName = tr("Completed", "پایان عملیات"),
+                    messageText = tr("Closing operation finished.", "عملیات بستن تمام شد.")
+                )
+                finishOperation(succeeded.toSet(), failedNow.toSet(), label)
             }
-            fun executeBatch(batch: Set<String>, allowRetry: Boolean) {
-                try {
-                    ShizukuShell.execute(context, KillAppsEngine.forceStopScript(batch)) { shellResult ->
-                        val output = shellResult.stdout.lineSequence().map { it.trim() }.toList()
-                        val successNow = output.filter { it.startsWith("SHAYAN_OK:") }
-                            .map { it.removePrefix("SHAYAN_OK:").trim() }
-                            .filter { it in batch }
-                            .toSet()
-                        succeeded.addAll(successNow)
-                        val failuresNow = batch - successNow
-                        if (allowRetry && failuresNow.isNotEmpty()) {
-                            executeBatch(failuresNow, false)
-                        } else {
-                            finish(failuresNow)
+
+            fun runNext(index: Int) {
+                if (cancelled.get() || index >= orderedPackages.size) {
+                    finishDirect()
+                    if (cancelled.get()) notice = tr("Operation cancelled.", "عملیات لغو شد.")
+                    return
+                }
+
+                val packageName = orderedPackages[index]
+                val appLabel = labels[packageName] ?: packageName
+                if (overlayVisible) {
+                    CleanKillAppsProgressWindow.update(
+                        index,
+                        orderedPackages.size,
+                        appLabel,
+                        tr("Stopping app...", "در حال توقف برنامه...")
+                    )
+                } else {
+                    notice = tr(
+                        "Closing " + appLabel + " (" + (index + 1) + "/" + orderedPackages.size + ")",
+                        "در حال بستن " + appLabel + " (" + (index + 1) + "/" + orderedPackages.size + ")"
+                    )
+                }
+
+                fun attempt(allowRetry: Boolean) {
+                    try {
+                        ShizukuShell.execute(
+                            context,
+                            KillAppsEngine.forceStopScript(setOf(packageName))
+                        ) { shellResult ->
+                            val success = shellResult.stdout.lineSequence()
+                                .map { it.trim() }
+                                .any { it == "SHAYAN_OK:" + packageName }
+                            if (success) {
+                                succeeded.add(packageName)
+                            } else if (allowRetry) {
+                                attempt(false)
+                                return@execute
+                            } else {
+                                failedNow.add(packageName)
+                            }
+                            val completed = succeeded.size + failedNow.size
+                            if (overlayVisible) {
+                                CleanKillAppsProgressWindow.update(
+                                    completed,
+                                    orderedPackages.size,
+                                    appLabel,
+                                    if (success) tr("Closed", "بسته شد") else tr("Could not close", "بسته نشد")
+                                )
+                            }
+                            runNext(index + 1)
+                        }
+                    } catch (_: Throwable) {
+                        if (allowRetry) attempt(false) else {
+                            failedNow.add(packageName)
+                            runNext(index + 1)
                         }
                     }
-                } catch (_: Throwable) {
-                    if (allowRetry) executeBatch(batch, false) else finish(batch)
                 }
+                attempt(true)
             }
-            executeBatch(eligible, true)
+
+            runNext(0)
             return
         }
 
@@ -703,6 +773,13 @@ private fun KillAppsMainScreen(
         .filterNot { it.protected }
         .map { it.packageName }
         .toSet()
+
+    LaunchedEffect(widgetCloseAll, runningApps, liveProcessAccess, usageAccess) {
+        if (widgetCloseAll && !widgetCloseHandled && (liveProcessAccess || runningApps.isNotEmpty() || usageAccess)) {
+            widgetCloseHandled = true
+            performClose(closeTargets, tr("Close apps", "بستن برنامه‌ها"))
+        }
+    }
 
     fun openPicker(which: String) {
         pickerKind = which
@@ -861,6 +938,11 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            rowType = "failed",
+                            rowType = "system",
+                            rowType = "persistent",
+                            rowType = "running",
+                            rowType = "target",
                             isException = app.packageName in exceptions,
                             isPersistent = app.packageName in persistentApps,
                             isFailed = app.packageName in failures,
@@ -877,6 +959,11 @@ private fun KillAppsMainScreen(
                                 if (allMode) saveSet("exceptions", exceptions - app.packageName)
                                 else saveSet("custom_selection", customApps - app.packageName)
                             },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
                             removeLabel = tr("Remove from list", "حذف از فهرست")
                         )
                     }
@@ -1063,9 +1150,13 @@ private fun KillAppsMainScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (accessibilityRunning) {
+            if (accessibilityRunning || shizukuRunning) {
                 OutlinedButton(
-                    onClick = { CleanKillAppsAccessibilityService.cancelCurrent() },
+                    onClick = {
+                        val cancelAction = cancelDirectAction
+                        if (cancelAction != null) cancelAction.invoke()
+                        else CleanKillAppsAccessibilityService.cancelCurrent()
+                    },
                     modifier = Modifier.weight(1f)
                 ) { Text(tr("Cancel", "لغو عملیات")) }
             }
@@ -1440,11 +1531,13 @@ private fun SectionHeader(
 private fun AppRow(
     item: KillAppInfo,
     context: Context,
+    rowType: String,
     isException: Boolean,
     isPersistent: Boolean,
     isFailed: Boolean,
     onClose: () -> Unit,
     onInfo: () -> Unit,
+    onSettings: () -> Unit,
     onLaunch: () -> Unit,
     onException: () -> Unit,
     onCustom: () -> Unit,
@@ -1484,13 +1577,30 @@ private fun AppRow(
                     Icon(Icons.Rounded.MoreVert, contentDescription = "App options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
+                    DropdownMenuItem(text = { Text("Settings") }, onClick = { menuExpanded = false; onSettings() })
                     DropdownMenuItem(text = { Text("App info") }, onClick = { menuExpanded = false; onInfo() })
+                    when (rowType) {
+                        "target" -> {
+                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
+                        }
+                        "running" -> {
+                            DropdownMenuItem(text = { Text("Add to custom list") }, onClick = { menuExpanded = false; onCustom() })
+                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
+                        }
+                        "persistent" -> {
+                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
+                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
+                        }
+                        "failed" -> {
+                            DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
+                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
+                        }
+                        else -> {
+                            DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
+                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
+                        }
+                    }
                     DropdownMenuItem(text = { Text("Open app") }, onClick = { menuExpanded = false; onLaunch() })
-                    DropdownMenuItem(text = { Text(if (isException) "Remove from exception list" else "Add to exception list") }, onClick = { menuExpanded = false; onException() })
-                    DropdownMenuItem(text = { Text("Add to custom list") }, onClick = { menuExpanded = false; onCustom() })
-                    DropdownMenuItem(text = { Text(if (isPersistent) "Remove from persistent list" else "Add to persistent list") }, onClick = { menuExpanded = false; onPersistent() })
-                    DropdownMenuItem(text = { Text(removeLabel) }, onClick = { menuExpanded = false; onRemove() })
                 }
             }
         }

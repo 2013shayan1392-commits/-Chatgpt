@@ -12,7 +12,9 @@ class KillAppsWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         ids.forEach { id ->
             val views = RemoteViews(context.packageName, R.layout.killapps_widget)
-            val launch = Intent(context, CleanKillAppsActivity::class.java)
+            val launch = Intent(context, CleanKillAppsActivity::class.java).apply {
+                putExtra(CleanKillAppsActivity.EXTRA_WIDGET_CLOSE_ALL, true)
+            }
             val pending = PendingIntent.getActivity(
                 context,
                 id,
