@@ -1049,7 +1049,8 @@ private fun KillAppsMainScreen(
                     expanded = expandedLaunched,
                     onExpand = { expandedLaunched = !expandedLaunched }
                 )
-            }            if (expandedLaunched) {
+            }
+            if (expandedLaunched) {
                 if (runningItems.isEmpty()) {
                     item { EmptyRow(tr("No launched apps found.", "برنامهٔ اجراشده‌ای پیدا نشد.")) }
                 } else {
