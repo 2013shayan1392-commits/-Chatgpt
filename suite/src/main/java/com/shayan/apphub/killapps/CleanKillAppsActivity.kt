@@ -509,6 +509,14 @@ private fun KillAppsMainScreen(
         }
     }
 
+    fun fallbackRunning(snapshot: List<KillAppInfo>) {
+        val now = System.currentTimeMillis()
+        runningApps = snapshot.filter {
+            it.lastUsedAt > 0 && now - it.lastUsedAt <= RECENT_FALLBACK
+        }.map { it.packageName }.toSet()
+        liveProcessAccess = false
+    }
+
     fun updateRunningList() {
         shizukuAvailable = ShizukuShell.hasPermission()
         val snapshot = apps
@@ -540,14 +548,6 @@ private fun KillAppsMainScreen(
         } else {
             fallbackRunning(snapshot)
         }
-    }
-
-    fun fallbackRunning(snapshot: List<KillAppInfo>) {
-        val now = System.currentTimeMillis()
-        runningApps = snapshot.filter {
-            it.lastUsedAt > 0 && now - it.lastUsedAt <= RECENT_FALLBACK
-        }.map { it.packageName }.toSet()
-        liveProcessAccess = false
     }
 
     fun postCompletionNotification(successCount: Int, failedCount: Int) {
