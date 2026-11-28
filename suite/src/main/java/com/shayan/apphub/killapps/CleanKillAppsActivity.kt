@@ -91,6 +91,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -431,6 +433,7 @@ private fun KillAppsMainScreen(
     var expandedLaunched by remember { mutableStateOf(true) }
     var expandedPersistent by remember { mutableStateOf(true) }
     var expandedSystem by remember { mutableStateOf(false) }
+    var systemPageShown by remember { mutableStateOf(false) }
     var expandedFailures by remember { mutableStateOf(true) }
     var showAllSystem by remember { mutableStateOf(false) }
     var operationRunning by remember { mutableStateOf(false) }
@@ -849,10 +852,37 @@ private fun KillAppsMainScreen(
             Box {
                 IconButton(onClick = { menuShown = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = tr("Menu", "منو")) }
                 DropdownMenu(expanded = menuShown, onDismissRequest = { menuShown = false }) {
-                    DropdownMenuItem(text = { Text(tr("Settings", "تنظیمات")) }, onClick = { menuShown = false; settingsShown = true })
+                    DropdownMenuItem(text = { Text(tr("Send logs", "ارسال گزارش")) }, onClick = {
+                        menuShown = false
+                        val report = "Shayan Suite / KillApps\nAndroid: " + Build.VERSION.RELEASE +
+                            "\nSDK: " + Build.VERSION.SDK_INT +
+                            "\nInstalled packages: " + apps.size +
+                            "\nLive process access: " + liveProcessAccess +
+                            "\nShizuku permission: " + ShizukuShell.hasPermission()
+                        try {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "KillApps diagnostic report")
+                                putExtra(Intent.EXTRA_TEXT, report)
+                            }
+                            context.startActivity(Intent.createChooser(send, tr("Send logs", "ارسال گزارش")))
+                        } catch (_: Throwable) {
+                            notice = tr("Could not open the share dialog.", "پنجرهٔ اشتراک‌گذاری باز نشد.")
+                        }
+                    })
                     DropdownMenuItem(text = { Text(tr("Assistance", "راهنما")) }, onClick = { menuShown = false; helpShown = true })
-                    DropdownMenuItem(text = { Text(tr("About this app", "دربارهٔ برنامه")) }, onClick = { menuShown = false; aboutShown = true })
+                    DropdownMenuItem(text = { Text(tr("New app", "برنامهٔ جدید")) }, onClick = { menuShown = false; openPicker("custom_selection") })
+                    DropdownMenuItem(text = { Text(tr("Rate app", "امتیاز به برنامه")) }, onClick = {
+                        menuShown = false
+                        notice = tr("No public store listing is configured for this build.", "برای این نسخه صفحهٔ عمومی در فروشگاه ثبت نشده است.")
+                    })
                     DropdownMenuItem(text = { Text(tr("Create shortcut", "ساخت میانبر")) }, onClick = { menuShown = false; pinShortcut() })
+                    DropdownMenuItem(text = { Text(tr("Settings", "تنظیمات")) }, onClick = { menuShown = false; settingsShown = true })
+                    DropdownMenuItem(text = { Text(tr("Upgrade to Pro", "ارتقا به نسخهٔ حرفه‌ای")) }, onClick = {
+                        menuShown = false
+                        notice = tr("This independent build does not include paid features or third-party promotions.", "این نسخهٔ مستقل شامل قابلیت پولی یا تبلیغات برنامهٔ دیگر نیست.")
+                    })
+                    DropdownMenuItem(text = { Text(tr("About this app", "دربارهٔ برنامه")) }, onClick = { menuShown = false; aboutShown = true })
                     DropdownMenuItem(text = { Text(tr("Exit", "خروج")) }, onClick = { menuShown = false; activity?.finish() })
                 }
             }
@@ -938,10 +968,6 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
-                            rowType = "failed",
-                            rowType = "system",
-                            rowType = "persistent",
-                            rowType = "running",
                             rowType = "target",
                             isException = app.packageName in exceptions,
                             isPersistent = app.packageName in persistentApps,
@@ -959,10 +985,6 @@ private fun KillAppsMainScreen(
                                 if (allMode) saveSet("exceptions", exceptions - app.packageName)
                                 else saveSet("custom_selection", customApps - app.packageName)
                             },
-                            onSettings = { selectedApp = app; appDetailsShown = true },
-                            onSettings = { selectedApp = app; appDetailsShown = true },
-                            onSettings = { selectedApp = app; appDetailsShown = true },
-                            onSettings = { selectedApp = app; appDetailsShown = true },
                             onSettings = { selectedApp = app; appDetailsShown = true },
                             removeLabel = tr("Remove from list", "حذف از فهرست")
                         )
@@ -998,6 +1020,7 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            rowType = "running",
                             isException = app.packageName in exceptions,
                             isPersistent = app.packageName in persistentApps,
                             isFailed = app.packageName in failures,
@@ -1011,6 +1034,7 @@ private fun KillAppsMainScreen(
                                 saveSet("persistent_apps", next)
                             },
                             onRemove = { performClose(setOf(app.packageName), app.label) },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
                             removeLabel = tr("Try to close", "تلاش برای بستن")
                         )
                     }
@@ -1046,6 +1070,7 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            rowType = "persistent",
                             isException = app.packageName in exceptions,
                             isPersistent = true,
                             isFailed = app.packageName in failures,
@@ -1056,6 +1081,7 @@ private fun KillAppsMainScreen(
                             onCustom = { saveSet("custom_selection", customApps + app.packageName) },
                             onPersistent = { saveSet("persistent_apps", persistentApps - app.packageName) },
                             onRemove = { saveSet("persistent_apps", persistentApps - app.packageName) },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
                             removeLabel = tr("Remove from persistent list", "حذف از فهرست ماندگار")
                         )
                     }
@@ -1063,40 +1089,24 @@ private fun KillAppsMainScreen(
             }
 
             item {
-                SectionHeader(
-                    title = tr("System apps", "برنامه‌های سیستمی"),
-                    count = systemItems.size,
-                    expanded = expandedSystem,
-                    onExpand = { expandedSystem = !expandedSystem },
-                    trailing = {
-                        TextButton(onClick = { showAllSystem = !showAllSystem }) {
-                            Text(if (showAllSystem) tr("Running only", "فقط اجراشده") else tr("Show all", "نمایش همه"))
+                Card(
+                    modifier = Modifier.fillMaxWidth().clickable { systemPageShown = true },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("System apps", "برنامه‌های سیستمی"), fontWeight = FontWeight.SemiBold)
+                            Text(
+                                systemItems.size.toString() + " " + tr("apps in current view", "برنامه در نمای فعلی"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                )
-            }
-            if (expandedSystem) {
-                if (systemItems.isEmpty()) item { EmptyRow(tr("No system apps in this list.", "برنامهٔ سیستمی در این فهرست نیست.")) }
-                else {
-                    items(systemItems, key = { "system_" + it.packageName }) { app ->
-                        AppRow(
-                            item = app,
-                            context = context,
-                            isException = app.packageName in exceptions,
-                            isPersistent = app.packageName in persistentApps,
-                            isFailed = app.packageName in failures,
-                            onClose = { performClose(setOf(app.packageName), app.label) },
-                            onInfo = { openAppInfo(app.packageName) },
-                            onLaunch = { launchPackage(app.packageName) },
-                            onException = { saveSet("exceptions", exceptions + app.packageName) },
-                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
-                            onPersistent = {
-                                val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
-                                saveSet("persistent_apps", next)
-                            },
-                            onRemove = { performClose(setOf(app.packageName), app.label) },
-                            removeLabel = tr("Try to close", "تلاش برای بستن")
-                        )
+                        TextButton(onClick = { systemPageShown = true }) { Text(tr("Open", "بازکردن")) }
                     }
                 }
             }
@@ -1122,6 +1132,7 @@ private fun KillAppsMainScreen(
                             AppRow(
                                 item = app,
                                 context = context,
+                            rowType = "failed",
                                 isException = app.packageName in exceptions,
                                 isPersistent = app.packageName in persistentApps,
                                 isFailed = true,
@@ -1132,6 +1143,7 @@ private fun KillAppsMainScreen(
                                 onCustom = { saveSet("custom_selection", customApps + app.packageName) },
                                 onPersistent = { saveSet("persistent_apps", persistentApps + app.packageName) },
                                 onRemove = { saveSet("failed", failures - app.packageName) },
+                            onSettings = { selectedApp = app; appDetailsShown = true },
                                 removeLabel = tr("Remove failure", "حذف از خطاها")
                             )
                         }
@@ -1174,6 +1186,79 @@ private fun KillAppsMainScreen(
                 Icon(Icons.Rounded.StopCircle, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
                 Text(if (allMode) tr("Close all apps", "بستن همهٔ برنامه‌ها") else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده"))
+            }
+        }
+    }
+
+    if (systemPageShown) {
+        Dialog(
+            onDismissRequest = { systemPageShown = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { systemPageShown = false }) {
+                            Icon(Icons.Rounded.ArrowBack, contentDescription = tr("Back", "بازگشت"))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tr("System apps", "برنامه‌های سیستمی"), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                            Text(systemItems.size.toString() + " " + tr("apps", "برنامه"), style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(onClick = { showAllSystem = !showAllSystem }) {
+                            Text(if (showAllSystem) tr("Running only", "فقط اجراشده") else tr("Show all", "نمایش همه"))
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        SettingOption(
+                            title = tr("Include system apps in closing", "اجازهٔ بستن برنامه‌های سیستمی"),
+                            checked = systemApps,
+                            onChange = { saveBool("system_apps", it) }
+                        )
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (systemItems.isEmpty()) {
+                            item { EmptyRow(tr("No system apps in this list.", "برنامهٔ سیستمی در این فهرست نیست.")) }
+                        } else {
+                            items(systemItems, key = { "system_page_" + it.packageName }) { app ->
+                                AppRow(
+                                    item = app,
+                                    context = context,
+                                    rowType = "system",
+                                    isException = app.packageName in exceptions,
+                                    isPersistent = app.packageName in persistentApps,
+                                    isFailed = app.packageName in failures,
+                                    onClose = { performClose(setOf(app.packageName), app.label) },
+                                    onInfo = { openAppInfo(app.packageName) },
+                                    onSettings = { selectedApp = app; appDetailsShown = true },
+                                    onLaunch = { launchPackage(app.packageName) },
+                                    onException = { saveSet("exceptions", exceptions + app.packageName) },
+                                    onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                                    onPersistent = {
+                                        val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
+                                        saveSet("persistent_apps", next)
+                                    },
+                                    onRemove = { performClose(setOf(app.packageName), app.label) },
+                                    removeLabel = tr("Try to close", "تلاش برای بستن")
+                                )
+                            }
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                        Button(
+                            onClick = { performClose(systemItems.map { it.packageName }.toSet(), tr("Close system apps", "بستن برنامه‌های سیستمی")) },
+                            enabled = systemApps && systemItems.isNotEmpty() && !operationRunning,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(tr("Close system apps", "بستن برنامه‌های سیستمی")) }
+                    }
+                }
             }
         }
     }
