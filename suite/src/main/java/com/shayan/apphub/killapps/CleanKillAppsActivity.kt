@@ -914,16 +914,56 @@ private fun KillAppsMainScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = userApps, onCheckedChange = { saveBool("user_apps", it) })
-                            Text(tr("User apps", "برنامه‌های کاربری"))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(tr("User apps", "برنامه‌های کاربری"), style = MaterialTheme.typography.labelMedium)
+                            Switch(checked = userApps, onCheckedChange = { saveBool("user_apps", it) })
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = systemApps, onCheckedChange = { saveBool("system_apps", it) })
-                            Text(tr("System apps", "برنامه‌های سیستمی"))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        performClose(
+                                            closeTargets,
+                                            if (allMode) tr("Close all running apps", "بستن همهٔ برنامه‌های اجراشده")
+                                            else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده")
+                                        )
+                                    },
+                                    enabled = closeTargets.isNotEmpty() && !operationRunning,
+                                    modifier = Modifier.size(54.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.StopCircle,
+                                        contentDescription = tr("Close apps", "بستن برنامه‌ها"),
+                                        modifier = Modifier.size(31.dp),
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            Text(
+                                if (allMode) tr("Close apps", "بستن برنامه‌ها") else tr("Close selected", "بستن انتخاب‌شده‌ها"),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(tr("System apps", "برنامه‌های سیستمی"), style = MaterialTheme.typography.labelMedium)
+                            Switch(checked = systemApps, onCheckedChange = { saveBool("system_apps", it) })
                         }
                     }
                 }
@@ -1007,15 +1047,9 @@ private fun KillAppsMainScreen(
                     title = tr("Launched apps", "برنامه‌های اجراشده"),
                     count = runningItems.size,
                     expanded = expandedLaunched,
-                    onExpand = { expandedLaunched = !expandedLaunched },
-                    trailing = {
-                        TextButton(onClick = { performClose(runningItems.map { it.packageName }.toSet(), tr("Launched apps", "برنامه‌های اجراشده")) }) {
-                            Text(tr("Close", "بستن"))
-                        }
-                    }
+                    onExpand = { expandedLaunched = !expandedLaunched }
                 )
-            }
-            if (expandedLaunched) {
+            }            if (expandedLaunched) {
                 if (runningItems.isEmpty()) {
                     item { EmptyRow(tr("No launched apps found.", "برنامهٔ اجراشده‌ای پیدا نشد.")) }
                 } else {
@@ -1164,34 +1198,18 @@ private fun KillAppsMainScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (accessibilityRunning || shizukuRunning) {
+        if (accessibilityRunning || shizukuRunning) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 OutlinedButton(
                     onClick = {
                         val cancelAction = cancelDirectAction
                         if (cancelAction != null) cancelAction.invoke()
                         else CleanKillAppsAccessibilityService.cancelCurrent()
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 ) { Text(tr("Cancel", "لغو عملیات")) }
-            }
-            Button(
-                onClick = {
-                    performClose(
-                        closeTargets,
-                        if (allMode) tr("Close all running apps", "بستن همهٔ برنامه‌های اجراشده")
-                        else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده")
-                    )
-                },
-                modifier = Modifier.weight(2f),
-                enabled = closeTargets.isNotEmpty() && !operationRunning
-            ) {
-                Icon(Icons.Rounded.StopCircle, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(if (allMode) tr("Close all apps", "بستن همهٔ برنامه‌ها") else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده"))
             }
         }
     }
