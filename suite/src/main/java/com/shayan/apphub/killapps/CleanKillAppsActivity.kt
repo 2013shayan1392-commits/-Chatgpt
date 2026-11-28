@@ -1,7 +1,11 @@
 package com.shayan.apphub.killapps
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.AppOpsManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -17,34 +21,41 @@ import android.provider.Settings
 import android.provider.Settings.Secure
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -64,6 +75,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,64 +85,261 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
-import java.util.Locale
 import com.shayan.apphub.KillAppsEngine
 import com.shayan.apphub.ShizukuShell
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
 
-private const val CLEAN_PREFS = "killapps_fresh_state_v1"
-private const val RECENT_WINDOW_MS = 24L * 60L * 60L * 1000L
-private const val LAUNCHED_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
+private const val KILL_APPS_PREFS = "killapps_integrated_v3"
+private const val USAGE_LOOKBACK = 7L * 24L * 60L * 60L * 1000L
+private const val RECENT_FALLBACK = 45L * 60L * 1000L
+private const val KILL_NOTIFICATION_CHANNEL = "killapps_operation_result"
 
-data class KillAppsPackage(
+private data class KillAppInfo(
     val packageName: String,
     val label: String,
-    val isSystem: Boolean,
-    val isPersistent: Boolean,
+    val system: Boolean,
+    val persistentFlag: Boolean,
     val lastUsedAt: Long,
-    val isProtected: Boolean
+    val protected: Boolean
 )
 
-private enum class KillAppsFilter {
-    RECENT, ALL, LAUNCHED, PERSISTENT, SYSTEM, CUSTOM, EXCEPTIONS, FAILED
+private data class RamInfo(val total: Long, val available: Long)
+
+private class KillAppsStore(context: Context) {
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences(KILL_APPS_PREFS, Context.MODE_PRIVATE)
+
+    fun getSet(key: String): Set<String> = prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+    fun setSet(key: String, values: Set<String>) = prefs.edit().putStringSet(key, values.toSet()).apply()
+    fun getBool(key: String, fallback: Boolean) = prefs.getBoolean(key, fallback)
+    fun setBool(key: String, value: Boolean) = prefs.edit().putBoolean(key, value).apply()
+    fun getString(key: String, fallback: String) = prefs.getString(key, fallback) ?: fallback
+    fun setString(key: String, value: String) = prefs.edit().putString(key, value).apply()
+
+    fun loadApps(): List<KillAppInfo> {
+        val usage = readUsage()
+        return try {
+            app.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                .asSequence()
+                .filter { it.packageName != app.packageName }
+                .map { info ->
+                    val label = try {
+                        app.packageManager.getApplicationLabel(info).toString()
+                    } catch (_: Throwable) {
+                        info.packageName
+                    }
+                    KillAppInfo(
+                        packageName = info.packageName,
+                        label = label,
+                        system = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
+                        persistentFlag = (info.flags and ApplicationInfo.FLAG_PERSISTENT) != 0,
+                        lastUsedAt = usage[info.packageName] ?: 0L,
+                        protected = isProtected(info.packageName)
+                    )
+                }
+                .sortedWith(compareBy<KillAppInfo> { it.label.lowercase(Locale.ROOT) }.thenBy { it.packageName })
+                .toList()
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun readUsage(): Map<String, Long> {
+        return try {
+            val ops = app.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName)
+            }
+            if (mode != AppOpsManager.MODE_ALLOWED) return emptyMap()
+            val manager = app.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val end = System.currentTimeMillis()
+            manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - USAGE_LOOKBACK, end)
+                .orEmpty()
+                .groupBy { it.packageName }
+                .mapValues { row -> row.value.maxOfOrNull { it.lastTimeUsed } ?: 0L }
+        } catch (_: Throwable) {
+            emptyMap()
+        }
+    }
+
+    fun hasUsageAccess(): Boolean {
+        return try {
+            val ops = app.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), app.packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun accessibilityEnabled(): Boolean {
+        val component = android.content.ComponentName(app, CleanKillAppsAccessibilityService::class.java).flattenToString()
+        val enabled = Secure.getString(app.contentResolver, Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        return enabled.split(':').any { it.equals(component, ignoreCase = true) }
+    }
+
+    private fun isProtected(pkg: String): Boolean {
+        return pkg in setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.phone",
+            "com.android.server.telecom",
+            "com.android.providers.settings",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
+            "com.huawei.android.launcher",
+            "com.miui.home",
+            "com.sec.android.app.launcher",
+            "com.android.launcher3"
+        )
+    }
+
+    fun exportBackup(): String {
+        val root = JSONObject()
+        root.put("format", "ShayanSuite-KillApps")
+        root.put("version", 3)
+        root.put("createdAt", System.currentTimeMillis())
+        listOf("exceptions", "custom_selection", "persistent_apps", "failed").forEach { key ->
+            val array = JSONArray()
+            getSet(key).sorted().forEach { array.put(it) }
+            root.put(key, array)
+        }
+        val settings = JSONObject()
+        listOf(
+            "user_apps", "system_apps", "close_all_apps", "use_shizuku",
+            "show_progress", "show_notification", "show_failures"
+        ).forEach { key -> settings.put(key, getBool(key, defaultBool(key))) }
+        root.put("settings", settings)
+        root.put("theme", getString("theme", "system"))
+        root.put("language", getString("language", "system"))
+        return root.toString(2)
+    }
+
+    fun importBackup(raw: String): Boolean {
+        return try {
+            val root = JSONObject(raw)
+            if (root.optString("format") != "ShayanSuite-KillApps") return false
+            listOf("exceptions", "custom_selection", "persistent_apps", "failed").forEach { key ->
+                val values = linkedSetOf<String>()
+                val array = root.optJSONArray(key) ?: JSONArray()
+                for (i in 0 until array.length()) {
+                    val pkg = array.optString(i)
+                    if (pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) values.add(pkg)
+                }
+                setSet(key, values)
+            }
+            val settings = root.optJSONObject("settings") ?: JSONObject()
+            listOf(
+                "user_apps", "system_apps", "close_all_apps", "use_shizuku",
+                "show_progress", "show_notification", "show_failures"
+            ).forEach { key -> setBool(key, settings.optBoolean(key, defaultBool(key))) }
+            setString("theme", root.optString("theme", "system"))
+            setString("language", root.optString("language", "system"))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun defaultBool(key: String) = when (key) {
+        "user_apps", "close_all_apps", "use_shizuku", "show_progress", "show_failures" -> true
+        else -> false
+    }
 }
 
 class CleanKillAppsActivity : ComponentActivity() {
-    private val resumeVersion = mutableStateOf(0)
-    private val serviceStatus = mutableStateOf("")
-    private val operationRunning = mutableStateOf(false)
-    private val repository by lazy { KillAppsRepository(this) }
-    private var statusReceiverRegistered = false
+    private val store by lazy { KillAppsStore(this) }
+    private val refreshTick = mutableStateOf(0)
+    private val statusMessage = mutableStateOf("")
+    private val backupMessage = mutableStateOf("")
+    private val accessibilityRunning = mutableStateOf(false)
+    private var receiverRegistered = false
+
+    private val createBackup = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(store.exportBackup()) }
+            backupMessage.value = "Backup saved."
+        } catch (_: Throwable) {
+            backupMessage.value = "Backup failed."
+        }
+    }
+
+    private val restoreBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            backupMessage.value = if (store.importBackup(raw)) {
+                refreshTick.value += 1
+                "Backup restored."
+            } else {
+                "This backup file is invalid."
+            }
+        } catch (_: Throwable) {
+            backupMessage.value = "Restore failed."
+        }
+    }
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != CleanKillAppsAccessibilityService.ACTION_STATUS) return
-            serviceStatus.value = intent.getStringExtra(
-                CleanKillAppsAccessibilityService.EXTRA_MESSAGE
-            ).orEmpty()
-            operationRunning.value = !intent.getBooleanExtra(
-                CleanKillAppsAccessibilityService.EXTRA_FINISHED,
-                false
-            )
+            statusMessage.value = intent.getStringExtra(CleanKillAppsAccessibilityService.EXTRA_MESSAGE).orEmpty()
+            accessibilityRunning.value = !intent.getBooleanExtra(CleanKillAppsAccessibilityService.EXTRA_FINISHED, false)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                CleanKillAppsScreen(
-                    repository = repository,
-                    resumeVersion = resumeVersion.value,
-                    serviceStatus = serviceStatus.value,
-                    operationRunning = operationRunning.value,
+            var theme by remember { mutableStateOf(store.getString("theme", "system")) }
+            var language by remember { mutableStateOf(store.getString("language", "system")) }
+            val dark = when (theme) {
+                "dark" -> true
+                "light" -> false
+                else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
+            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                KillAppsMainScreen(
+                    store = store,
+                    refreshTick = refreshTick.value,
+                    serviceMessage = statusMessage.value,
+                    backupMessage = backupMessage.value,
+                    accessibilityRunning = accessibilityRunning.value,
+                    theme = theme,
+                    language = language,
+                    onTheme = {
+                        theme = it
+                        store.setString("theme", it)
+                    },
+                    onLanguage = {
+                        language = it
+                        store.setString("language", it)
+                    },
+                    onBackup = { createBackup.launch("Shayan-KillApps-backup.json") },
+                    onRestore = { restoreBackup.launch(arrayOf("application/json", "text/*", "*/*")) },
+                    onRefresh = { refreshTick.value += 1 },
                     onBack = { finish() }
                 )
             }
@@ -139,917 +349,1148 @@ class CleanKillAppsActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onStart() {
         super.onStart()
-        if (!statusReceiverRegistered) {
+        if (!receiverRegistered) {
             val filter = IntentFilter(CleanKillAppsAccessibilityService.ACTION_STATUS)
-            if (Build.VERSION.SDK_INT >= 33) {
-                registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
-            } else {
-                registerReceiver(statusReceiver, filter)
-            }
-            statusReceiverRegistered = true
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            else registerReceiver(statusReceiver, filter)
+            receiverRegistered = true
         }
     }
 
     override fun onStop() {
-        if (statusReceiverRegistered) {
+        if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
-            statusReceiverRegistered = false
+            receiverRegistered = false
         }
         super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
-        resumeVersion.value += 1
-    }
-}
-
-private class KillAppsRepository(context: Context) {
-    private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(CLEAN_PREFS, Context.MODE_PRIVATE)
-
-    fun loadApps(): List<KillAppsPackage> {
-        val now = System.currentTimeMillis()
-        val lastUsed = readLastUsed()
-        return try {
-            appContext.packageManager.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
-                .asSequence()
-                .filter { it.packageName != appContext.packageName }
-                .map { info ->
-                    val label = try {
-                        appContext.packageManager.getApplicationLabel(info).toString()
-                    } catch (_: Exception) {
-                        info.packageName
-                    }
-                    val system = (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-                    val persistent = (info.flags and ApplicationInfo.FLAG_PERSISTENT) != 0
-                    KillAppsPackage(
-                        packageName = info.packageName,
-                        label = label,
-                        isSystem = system,
-                        isPersistent = persistent,
-                        lastUsedAt = lastUsed[info.packageName] ?: 0L,
-                        isProtected = isCorePackage(info.packageName)
-                    )
-                }
-                .sortedWith(
-                    compareByDescending<KillAppsPackage> { it.lastUsedAt }
-                        .thenBy { it.label.lowercase(Locale.ROOT) }
-                )
-                .toList()
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun readLastUsed(): Map<String, Long> {
-        return try {
-            val manager = appContext.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val end = System.currentTimeMillis()
-            val start = end - LAUNCHED_WINDOW_MS
-            manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
-                .orEmpty()
-                .groupBy { it.packageName }
-                .mapValues { entry -> entry.value.maxOfOrNull { it.lastTimeUsed } ?: 0L }
-        } catch (_: Exception) {
-            emptyMap()
-        }
-    }
-
-    fun hasUsageAccess(): Boolean {
-        return try {
-            val ops = appContext.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), appContext.packageName)
-            } else {
-                @Suppress("DEPRECATION")
-                ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), appContext.packageName)
-            }
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    fun isAccessibilityEnabled(): Boolean {
-        val expected = android.content.ComponentName(
-            appContext,
-            CleanKillAppsAccessibilityService::class.java
-        ).flattenToString()
-        val enabled = Secure.getString(
-            appContext.contentResolver,
-            Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ).orEmpty()
-        return enabled.split(':').any { it.equals(expected, ignoreCase = true) }
-    }
-
-    fun exceptions(): Set<String> =
-        prefs.getStringSet("exceptions", emptySet())?.toSet() ?: emptySet()
-
-    fun customSelection(): Set<String> =
-        prefs.getStringSet("custom_selection", emptySet())?.toSet() ?: emptySet()
-
-    fun setCustomSelection(values: Set<String>) {
-        prefs.edit().putStringSet("custom_selection", values.toSet()).apply()
-    }
-
-    fun failed(): Set<String> =
-        prefs.getStringSet("failed", emptySet())?.toSet() ?: emptySet()
-
-    fun setExceptions(values: Set<String>) {
-        prefs.edit().putStringSet("exceptions", values.toSet()).apply()
-    }
-
-    fun setFailed(values: Set<String>) {
-        prefs.edit().putStringSet("failed", values.toSet()).apply()
-    }
-
-    fun showProgress(): Boolean = prefs.getBoolean("show_progress", true)
-
-    fun setShowProgress(value: Boolean) {
-        prefs.edit().putBoolean("show_progress", value).apply()
-    }
-
-    fun useShizuku(): Boolean = prefs.getBoolean("use_shizuku", true)
-
-    fun setUseShizuku(value: Boolean) {
-        prefs.edit().putBoolean("use_shizuku", value).apply()
-    }
-
-    private fun isCorePackage(packageName: String): Boolean {
-        val protected = setOf(
-            "android",
-            "com.android.systemui",
-            "com.android.settings",
-            "com.android.phone",
-            "com.android.providers.settings",
-            "com.google.android.permissioncontroller",
-            "com.huawei.android.launcher",
-            "com.miui.home",
-            "com.sec.android.app.launcher"
-        )
-        return packageName in protected
+        refreshTick.value += 1
     }
 }
 
 @Composable
-private fun CleanKillAppsScreen(
-    repository: KillAppsRepository,
-    resumeVersion: Int,
-    serviceStatus: String,
-    operationRunning: Boolean,
+private fun KillAppsMainScreen(
+    store: KillAppsStore,
+    refreshTick: Int,
+    serviceMessage: String,
+    backupMessage: String,
+    accessibilityRunning: Boolean,
+    theme: String,
+    language: String,
+    onTheme: (String) -> Unit,
+    onLanguage: (String) -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
+    onRefresh: () -> Unit,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    var apps by remember { mutableStateOf(repository.loadApps()) }
-    var filter by remember { mutableStateOf(KillAppsFilter.RECENT) }
-    var search by remember { mutableStateOf("") }
-    var includeUser by remember { mutableStateOf(true) }
-    var includeSystem by remember { mutableStateOf(true) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
-    var customSelection by remember { mutableStateOf(repository.customSelection()) }
-    var exceptions by remember { mutableStateOf(repository.exceptions()) }
-    var failed by remember { mutableStateOf(repository.failed()) }
-    var usageAccess by remember { mutableStateOf(repository.hasUsageAccess()) }
-    var accessibilityEnabled by remember { mutableStateOf(repository.isAccessibilityEnabled()) }
-    var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
-    var showProgress by remember { mutableStateOf(repository.showProgress()) }
-    var preferShizuku by remember { mutableStateOf(repository.useShizuku()) }
+    val activity = context as? Activity
+    val isPersian = language == "fa" || (language == "system" && Locale.getDefault().language == "fa")
+    fun tr(en: String, fa: String) = if (isPersian) fa else en
+
+    var apps by remember { mutableStateOf(store.loadApps()) }
+    var usageAccess by remember { mutableStateOf(store.hasUsageAccess()) }
+    var accessibilityEnabled by remember { mutableStateOf(store.accessibilityEnabled()) }
     var shizukuAvailable by remember { mutableStateOf(ShizukuShell.hasPermission()) }
+    var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    var userApps by remember { mutableStateOf(store.getBool("user_apps", true)) }
+    var systemApps by remember { mutableStateOf(store.getBool("system_apps", false)) }
+    var allMode by remember { mutableStateOf(store.getBool("close_all_apps", true)) }
+    var useShizuku by remember { mutableStateOf(store.getBool("use_shizuku", true)) }
+    var showProgress by remember { mutableStateOf(store.getBool("show_progress", true)) }
+    var showNotification by remember { mutableStateOf(store.getBool("show_notification", false)) }
+    var showFailures by remember { mutableStateOf(store.getBool("show_failures", true)) }
+    var exceptions by remember { mutableStateOf(store.getSet("exceptions")) }
+    var customApps by remember { mutableStateOf(store.getSet("custom_selection")) }
+    var persistentApps by remember { mutableStateOf(store.getSet("persistent_apps")) }
+    var failures by remember { mutableStateOf(store.getSet("failed")) }
+    var runningApps by remember { mutableStateOf(emptySet<String>()) }
+    var liveProcessAccess by remember { mutableStateOf(false) }
+    var memory by remember { mutableStateOf(readRam(context)) }
+    var search by remember { mutableStateOf("") }
+    var searchShown by remember { mutableStateOf(false) }
+    var menuShown by remember { mutableStateOf(false) }
+    var settingsShown by remember { mutableStateOf(false) }
+    var helpShown by remember { mutableStateOf(false) }
+    var aboutShown by remember { mutableStateOf(false) }
+    var pickerShown by remember { mutableStateOf(false) }
+    var pickerKind by remember { mutableStateOf("custom_selection") }
+    var pickerSelection by remember { mutableStateOf(emptySet<String>()) }
+    var pickerSearch by remember { mutableStateOf("") }
+    var expandedTargets by remember { mutableStateOf(true) }
+    var expandedLaunched by remember { mutableStateOf(true) }
+    var expandedPersistent by remember { mutableStateOf(true) }
+    var expandedSystem by remember { mutableStateOf(false) }
+    var expandedFailures by remember { mutableStateOf(true) }
+    var showAllSystem by remember { mutableStateOf(false) }
+    var operationRunning by remember { mutableStateOf(false) }
     var shizukuRunning by remember { mutableStateOf(false) }
-    var memory by remember { mutableStateOf(readMemory(context)) }
-    var showSettings by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
+    var resultShown by remember { mutableStateOf(false) }
+    var resultTitle by remember { mutableStateOf("") }
+    var resultSucceeded by remember { mutableStateOf(emptySet<String>()) }
+    var resultFailed by remember { mutableStateOf(emptySet<String>()) }
+    var resultDetailShown by remember { mutableStateOf(false) }
+    var selectedApp by remember { mutableStateOf<KillAppInfo?>(null) }
+    var appDetailsShown by remember { mutableStateOf(false) }
 
-    LaunchedEffect(resumeVersion) {
-        apps = repository.loadApps()
-        exceptions = repository.exceptions()
-        failed = repository.failed()
-        customSelection = repository.customSelection()
-        usageAccess = repository.hasUsageAccess()
-        accessibilityEnabled = repository.isAccessibilityEnabled()
-        overlayAllowed = Settings.canDrawOverlays(context)
-        showProgress = repository.showProgress()
-        preferShizuku = repository.useShizuku()
-        shizukuAvailable = ShizukuShell.hasPermission()
-        memory = readMemory(context)
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        showNotification = granted
+        store.setBool("show_notification", granted)
     }
 
-    val now = System.currentTimeMillis()
-    val visibleApps = apps.filter { app ->
-        val categoryAllowed = if (app.isSystem) includeSystem else includeUser
-        val filterAllowed = when (filter) {
-            KillAppsFilter.RECENT -> app.lastUsedAt >= now - RECENT_WINDOW_MS
-            KillAppsFilter.ALL -> true
-            KillAppsFilter.LAUNCHED -> app.lastUsedAt >= now - LAUNCHED_WINDOW_MS
-            KillAppsFilter.PERSISTENT -> app.isPersistent
-            KillAppsFilter.SYSTEM -> app.isSystem
-            KillAppsFilter.CUSTOM -> app.packageName in customSelection
-            KillAppsFilter.EXCEPTIONS -> app.packageName in exceptions
-            KillAppsFilter.FAILED -> app.packageName in failed
+    fun saveSet(key: String, values: Set<String>) {
+        store.setSet(key, values)
+        when (key) {
+            "exceptions" -> exceptions = values
+            "custom_selection" -> customApps = values
+            "persistent_apps" -> persistentApps = values
+            "failed" -> failures = values
         }
-        categoryAllowed && filterAllowed && (
-            search.isBlank() ||
-                app.label.contains(search, ignoreCase = true) ||
-                app.packageName.contains(search, ignoreCase = true)
-            )
     }
 
-    fun openAppSettings(packageName: String) {
+    fun saveBool(key: String, value: Boolean) {
+        store.setBool(key, value)
+        when (key) {
+            "user_apps" -> userApps = value
+            "system_apps" -> systemApps = value
+            "close_all_apps" -> allMode = value
+            "use_shizuku" -> useShizuku = value
+            "show_progress" -> showProgress = value
+            "show_notification" -> showNotification = value
+            "show_failures" -> showFailures = value
+        }
+    }
+
+    fun reloadApps() {
+        apps = store.loadApps()
+        usageAccess = store.hasUsageAccess()
+        accessibilityEnabled = store.accessibilityEnabled()
+        shizukuAvailable = ShizukuShell.hasPermission()
+        overlayAllowed = Settings.canDrawOverlays(context)
+        memory = readRam(context)
+        exceptions = store.getSet("exceptions")
+        customApps = store.getSet("custom_selection")
+        persistentApps = store.getSet("persistent_apps")
+        failures = store.getSet("failed")
+    }
+
+    fun requestAccessibility() {
+        try {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            notice = tr("Enable the Shayan Suite accessibility service and return here.", "سرویس دسترس‌پذیری Shayan Suite را فعال کن و به این صفحه برگرد.")
+        } catch (_: Throwable) {
+            notice = tr("Could not open accessibility settings.", "تنظیمات دسترس‌پذیری باز نشد.")
+        }
+    }
+
+    fun requestUsageAccess() {
+        try {
+            context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Throwable) {
+            notice = tr("Could not open usage access settings.", "تنظیمات آمار استفاده باز نشد.")
+        }
+    }
+
+    fun requestOverlayAccess() {
         try {
             context.startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + context.packageName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-        } catch (_: Exception) {
-            notice = "صفحهٔ اطلاعات برنامه باز نشد."
+        } catch (_: Throwable) {
+            notice = tr("Could not open overlay settings.", "تنظیمات پنجرهٔ شناور باز نشد.")
         }
     }
 
-    fun launchApp(packageName: String) {
-        try {
-            val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-            if (intent == null) notice = "برای این برنامه صفحهٔ اجرای مستقیمی پیدا نشد."
-            else context.startActivity(intent)
-        } catch (_: Exception) {
-            notice = "اجرای برنامه ممکن نشد."
-        }
-    }
-
-    fun toggleException(packageName: String) {
-        val wasException = packageName in exceptions
-        exceptions = if (wasException) exceptions - packageName else exceptions + packageName
-        repository.setExceptions(exceptions)
-        notice = if (wasException) "برنامه از استثناها حذف شد." else "برنامه به استثناها اضافه شد."
-    }
-
-    fun toggleCustom(packageName: String) {
-        customSelection = if (packageName in customSelection) customSelection - packageName else customSelection + packageName
-        repository.setCustomSelection(customSelection)
-        notice = if (packageName in customSelection) "برنامه به فهرست سفارشی اضافه شد." else "برنامه از فهرست سفارشی حذف شد."
-    }
-
-    fun openAccessibilitySettings() {
-        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        notice = "سرویس دسترس‌پذیری Shayan Suite را فعال کن و به همین صفحه برگرد."
-    }
-
-    fun openUsageSettings() {
-        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        notice = "اجازهٔ دسترسی به آمار استفاده را فعال کن تا فهرست برنامه‌های اخیراً استفاده‌شده دقیق‌تر شود."
-    }
-
-    fun openOverlaySettings() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:" + context.packageName)
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        notice = "اجازهٔ نمایش روی سایر برنامه‌ها را فعال کن و دوباره به KillApps برگرد."
-    }
-
-    fun addOrRemoveExceptions() {
-        if (selected.isEmpty()) {
-            notice = "ابتدا برنامه‌ها را انتخاب کن."
-            return
-        }
-        exceptions = if (filter == KillAppsFilter.EXCEPTIONS) {
-            exceptions - selected
-        } else {
-            exceptions + selected
-        }
-        repository.setExceptions(exceptions)
-        selected = emptySet()
-        notice = "فهرست استثناها ذخیره شد."
-    }
-
-    fun startClosing() {
-        if (selected.isEmpty()) {
-            notice = "برای شروع، دست‌کم یک برنامه را انتخاب کن."
-            return
-        }
-        val queue = selected.filter { it !in exceptions }
-        if (queue.isEmpty()) {
-            notice = "تمام برنامه‌های انتخاب‌شده در فهرست استثناها هستند."
-            return
-        }
-        if (preferShizuku && ShizukuShell.hasPermission()) {
-            shizukuRunning = true
-            notice = "در حال توقف مستقیم برنامه‌ها با مجوز Shizuku..."
+    fun updateRunningList() {
+        shizukuAvailable = ShizukuShell.hasPermission()
+        val snapshot = apps
+        if (shizukuAvailable) {
             try {
-                ShizukuShell.execute(context, KillAppsEngine.forceStopScript(queue.toSet())) { result ->
-                    shizukuRunning = false
-                    val lines = result.stdout.lineSequence().map { it.trim() }.toList()
-                    val succeeded = lines.filter { it.startsWith("SHAYAN_OK:") }
-                        .map { it.removePrefix("SHAYAN_OK:").trim() }.toSet()
-                    val reportedFailed = lines.filter { it.startsWith("SHAYAN_FAIL:") }
-                        .map { it.removePrefix("SHAYAN_FAIL:").trim() }.toSet()
-                    val failedNow = if (result.exitCode == 0) {
-                        (queue.toSet() - succeeded) + reportedFailed
+                ShizukuShell.execute(context, "ps -A -o NAME 2>/dev/null") { result ->
+                    if (result.exitCode == 0 && result.stdout.isNotBlank()) {
+                        val processNames = result.stdout.lineSequence()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() && !it.equals("NAME", true) }
+                            .toList()
+                        runningApps = snapshot.filter { app ->
+                            processNames.any { proc ->
+                                proc == app.packageName ||
+                                    proc.startsWith(app.packageName + ":") ||
+                                    proc.startsWith(app.packageName + "/")
+                            }
+                        }.map { it.packageName }.toSet()
+                        liveProcessAccess = true
+                        persistentApps = persistentApps + snapshot.filter { it.persistentFlag }.map { it.packageName }
+                        store.setSet("persistent_apps", persistentApps)
                     } else {
-                        queue.toSet() - succeeded
-                    }
-                    val updatedFailures = (failed - queue.toSet()) + failedNow
-                    failed = updatedFailures
-                    repository.setFailed(updatedFailures)
-                    selected = emptySet()
-                    notice = if (failedNow.isEmpty()) {
-                        "توقف مستقیم ${succeeded.size} برنامه انجام شد."
-                    } else {
-                        "${succeeded.size} برنامه متوقف شد؛ ${failedNow.size} مورد ناموفق بود. جزئیات در فهرست ناموفق‌ها ثبت شد."
+                        fallbackRunning(snapshot)
                     }
                 }
-            } catch (_: Exception) {
-                shizukuRunning = false
-                notice = "اجرای دستور Shizuku ناموفق بود؛ دسترسی Shizuku را بررسی کن."
+            } catch (_: Throwable) {
+                fallbackRunning(snapshot)
             }
-            return
-        }
-        if (!accessibilityEnabled) {
-            openAccessibilitySettings()
-            return
-        }
-        val labels = apps.associate { it.packageName to it.label }
-        val useOverlay = showProgress && overlayAllowed
-        if (showProgress && !overlayAllowed) {
-            notice = "پنجرهٔ پیشرفت فعال نیست؛ عملیات بدون پنجرهٔ شناور شروع می‌شود. برای فعال‌کردن آن از تنظیمات مجوز نمایش را بده."
         } else {
-            notice = "درخواست بستن برنامه‌ها ثبت شد."
+            fallbackRunning(snapshot)
         }
+    }
+
+    fun fallbackRunning(snapshot: List<KillAppInfo>) {
+        val now = System.currentTimeMillis()
+        runningApps = snapshot.filter {
+            it.lastUsedAt > 0 && now - it.lastUsedAt <= RECENT_FALLBACK
+        }.map { it.packageName }.toSet()
+        liveProcessAccess = false
+    }
+
+    fun postCompletionNotification(successCount: Int, failedCount: Int) {
+        if (!showNotification) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        try {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        KILL_NOTIFICATION_CHANNEL,
+                        "KillApps",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    )
+                )
+            }
+            val intent = Intent(context, CleanKillAppsActivity::class.java)
+            val pending = PendingIntent.getActivity(
+                context,
+                701,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+            )
+            val notification = NotificationCompat.Builder(context, KILL_NOTIFICATION_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_close_clear_cancel)
+                .setContentTitle("KillApps")
+                .setContentText(successCount.toString() + " closed · " + failedCount.toString() + " failed")
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(context).notify(701, notification)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun finishOperation(succeeded: Set<String>, failedNow: Set<String>, label: String) {
+        val processed = succeeded + failedNow
+        failures = (failures - processed) + failedNow
+        store.setSet("failed", failures)
+        runningApps = runningApps - succeeded
+        operationRunning = false
+        shizukuRunning = false
+        resultTitle = label
+        resultSucceeded = succeeded
+        resultFailed = failedNow
+        resultDetailShown = false
+        resultShown = true
+        notice = tr("Operation completed.", "عملیات تمام شد.")
+        postCompletionNotification(succeeded.size, failedNow.size)
+        reloadApps()
+        updateRunningList()
+    }
+
+    fun performClose(requested: Set<String>, label: String) {
+        if (operationRunning || shizukuRunning) return
+        val eligible = requested.mapNotNull { pkg -> apps.firstOrNull { it.packageName == pkg } }
+            .filter { app ->
+                !app.protected &&
+                    app.packageName !in exceptions &&
+                    ((app.system && systemApps) || (!app.system && userApps))
+            }
+            .map { it.packageName }
+            .toSet()
+
+        if (eligible.isEmpty()) {
+            notice = tr("No eligible apps to close. Check app filters and exceptions.", "برنامهٔ مجاز برای بستن پیدا نشد؛ فیلترها و استثناها را بررسی کن.")
+            return
+        }
+
+        if (useShizuku && ShizukuShell.hasPermission()) {
+            operationRunning = true
+            shizukuRunning = true
+            notice = tr("Closing apps with Shizuku...", "در حال بستن برنامه‌ها با Shizuku...")
+            val succeeded = linkedSetOf<String>()
+            fun finish(failedNow: Set<String>) {
+                finishOperation(succeeded.toSet(), failedNow, label)
+            }
+            fun executeBatch(batch: Set<String>, allowRetry: Boolean) {
+                try {
+                    ShizukuShell.execute(context, KillAppsEngine.forceStopScript(batch)) { shellResult ->
+                        val output = shellResult.stdout.lineSequence().map { it.trim() }.toList()
+                        val successNow = output.filter { it.startsWith("SHAYAN_OK:") }
+                            .map { it.removePrefix("SHAYAN_OK:").trim() }
+                            .filter { it in batch }
+                            .toSet()
+                        succeeded.addAll(successNow)
+                        val failuresNow = batch - successNow
+                        if (allowRetry && failuresNow.isNotEmpty()) {
+                            executeBatch(failuresNow, false)
+                        } else {
+                            finish(failuresNow)
+                        }
+                    }
+                } catch (_: Throwable) {
+                    if (allowRetry) executeBatch(batch, false) else finish(batch)
+                }
+            }
+            executeBatch(eligible, true)
+            return
+        }
+
+        if (!accessibilityEnabled) {
+            requestAccessibility()
+            return
+        }
+
+        operationRunning = true
+        notice = tr("Closing apps...", "در حال بستن برنامه‌ها...")
+        val labels = apps.associate { it.packageName to it.label }
         val started = CleanKillAppsAccessibilityService.enqueue(
             context = context,
-            packages = queue,
+            packages = eligible.sorted(),
             labels = labels,
-            showProgress = useOverlay,
-            onFinished = { failures ->
-                failed = failures
-                repository.setFailed(failures)
+            showProgress = showProgress && overlayAllowed,
+            onFinished = { serviceFailures ->
+                val failedNow = serviceFailures.intersect(eligible)
+                finishOperation(eligible - failedNow, failedNow, label)
             }
         )
         if (!started) {
-            notice = "سرویس فعال نیست یا عملیات دیگری در جریان است. وضعیت دسترس‌پذیری را بررسی کن."
-        } else {
-            selected = emptySet()
+            operationRunning = false
+            notice = tr("Accessibility service is unavailable or another operation is running.", "سرویس دسترس‌پذیری فعال نیست یا عملیات دیگری در حال اجراست.")
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
+    LaunchedEffect(refreshTick) {
+        reloadApps()
+        updateRunningList()
+    }
+
+    val matches: (KillAppInfo) -> Boolean = { item ->
+        search.isBlank() ||
+            item.label.contains(search, ignoreCase = true) ||
+            item.packageName.contains(search, ignoreCase = true)
+    }
+
+    val runningItems = apps.filter { it.packageName in runningApps }
+        .filter { (it.system && systemApps) || (!it.system && userApps) }
+        .filter(matches)
+        .sortedByDescending { it.lastUsedAt }
+    val persistentItems = apps.filter { it.packageName in persistentApps || it.persistentFlag }
+        .filter { (it.system && systemApps) || (!it.system && userApps) }
+        .filter(matches)
+    val targetList = if (allMode) exceptions else customApps
+    val targetItems = apps.filter { it.packageName in targetList }.filter(matches)
+    val systemItems = apps.filter { it.system }
+        .filter { (showAllSystem || it.packageName in runningApps) && matches(it) }
+    val failedItems = apps.filter { it.packageName in failures }.filter(matches)
+    val closeTargets = (if (allMode) runningItems.filter { it.packageName !in exceptions }
+        else runningItems.filter { it.packageName in customApps })
+        .filterNot { it.protected }
+        .map { it.packageName }
+        .toSet()
+
+    fun openPicker(which: String) {
+        pickerKind = which
+        pickerSelection = when (which) {
+            "exceptions" -> exceptions
+            "persistent_apps" -> persistentApps
+            else -> customApps
+        }
+        pickerSearch = ""
+        pickerShown = true
+    }
+
+    fun launchPackage(pkg: String) {
+        try {
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) context.startActivity(intent)
+            else notice = tr("This app has no launch activity.", "این برنامه صفحهٔ اجرای مستقیمی ندارد.")
+        } catch (_: Throwable) {
+            notice = tr("Could not launch app.", "اجرای برنامه ممکن نشد.")
+        }
+    }
+
+    fun openAppInfo(pkg: String) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)))
+        } catch (_: Throwable) {
+            notice = tr("Could not open app information.", "اطلاعات برنامه باز نشد.")
+        }
+    }
+
+    fun pinShortcut() {
+        if (Build.VERSION.SDK_INT < 26) {
+            notice = tr("Pinned shortcuts require Android 8 or newer.", "میانبر سنجاق‌شده به اندروید ۸ یا جدیدتر نیاز دارد.")
+            return
+        }
+        try {
+            val manager = context.getSystemService(Context.SHORTCUT_SERVICE) as android.content.pm.ShortcutManager
+            val shortcut = android.content.pm.ShortcutInfo.Builder(context, "shayan_killapps")
+                .setShortLabel("KillApps")
+                .setLongLabel("KillApps - Close running apps")
+                .setIcon(android.graphics.drawable.Icon.createWithResource(context, android.R.drawable.ic_menu_close_clear_cancel))
+                .setIntent(Intent(context, CleanKillAppsActivity::class.java).setAction(Intent.ACTION_VIEW))
+                .build()
+            if (manager.isRequestPinShortcutSupported) manager.requestPinShortcut(shortcut, null)
+            else notice = tr("This launcher does not support pinned shortcuts.", "لانچر از میانبر سنجاق‌شده پشتیبانی نمی‌کند.")
+        } catch (_: Throwable) {
+            notice = tr("Could not create shortcut.", "ساخت میانبر انجام نشد.")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "بازگشت")
-            }
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, contentDescription = tr("Back", "بازگشت")) }
             Column(modifier = Modifier.weight(1f)) {
-                Text("KillApps", fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "مدیریت و بستن برنامه‌های انتخاب‌شده",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Text("KillApps", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(tr("Close all running apps", "بستن برنامه‌های در حال اجرا"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { searchShown = !searchShown; if (!searchShown) search = "" }) {
+                Icon(Icons.Rounded.Search, contentDescription = tr("Search", "جست‌وجو"))
+            }
+            IconButton(onClick = { reloadApps(); updateRunningList(); notice = tr("Lists refreshed.", "فهرست‌ها تازه‌سازی شدند.") }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = tr("Refresh", "تازه‌سازی"))
+            }
+            Box {
+                IconButton(onClick = { menuShown = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = tr("Menu", "منو")) }
+                DropdownMenu(expanded = menuShown, onDismissRequest = { menuShown = false }) {
+                    DropdownMenuItem(text = { Text(tr("Settings", "تنظیمات")) }, onClick = { menuShown = false; settingsShown = true })
+                    DropdownMenuItem(text = { Text(tr("Assistance", "راهنما")) }, onClick = { menuShown = false; helpShown = true })
+                    DropdownMenuItem(text = { Text(tr("About this app", "دربارهٔ برنامه")) }, onClick = { menuShown = false; aboutShown = true })
+                    DropdownMenuItem(text = { Text(tr("Create shortcut", "ساخت میانبر")) }, onClick = { menuShown = false; pinShortcut() })
+                    DropdownMenuItem(text = { Text(tr("Exit", "خروج")) }, onClick = { menuShown = false; activity?.finish() })
+                }
+            }
+        }
+
+        if (searchShown) {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+                singleLine = true,
+                label = { Text(tr("Search apps", "جست‌وجوی برنامه‌ها")) }
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item { RamCard(memory) }
+
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = userApps, onCheckedChange = { saveBool("user_apps", it) })
+                            Text(tr("User apps", "برنامه‌های کاربری"))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = systemApps, onCheckedChange = { saveBool("system_apps", it) })
+                            Text(tr("System apps", "برنامه‌های سیستمی"))
+                        }
+                    }
+                }
+            }
+
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = allMode,
+                            onClick = { saveBool("close_all_apps", true) },
+                            label = { Text(tr("All apps", "همهٔ برنامه‌ها")) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = !allMode,
+                            onClick = { saveBool("close_all_apps", false) },
+                            label = { Text(tr("Custom list", "فهرست سفارشی")) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            item {
+                SectionHeader(
+                    title = if (allMode) tr("Exception list", "فهرست استثناها") else tr("Selected apps", "برنامه‌های انتخاب‌شده"),
+                    count = targetItems.size,
+                    expanded = expandedTargets,
+                    onExpand = { expandedTargets = !expandedTargets },
+                    addAction = { openPicker(if (allMode) "exceptions" else "custom_selection") },
+                    addDescription = tr("Add apps", "افزودن برنامه")
                 )
             }
-            IconButton(onClick = {
-                apps = repository.loadApps()
-                memory = readMemory(context)
-                notice = "فهرست برنامه‌ها و اطلاعات RAM به‌روزرسانی شد."
-            }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "به‌روزرسانی")
+            if (expandedTargets) {
+                if (targetItems.isEmpty()) {
+                    item { EmptyRow(if (allMode) tr("No apps in the exception list.", "فهرست استثناها خالی است.") else tr("The custom list is empty.", "فهرست سفارشی خالی است.")) }
+                } else {
+                    items(targetItems, key = { "target_" + it.packageName }) { app ->
+                        AppRow(
+                            item = app,
+                            context = context,
+                            isException = app.packageName in exceptions,
+                            isPersistent = app.packageName in persistentApps,
+                            isFailed = app.packageName in failures,
+                            onClose = { performClose(setOf(app.packageName), app.label) },
+                            onInfo = { openAppInfo(app.packageName) },
+                            onLaunch = { launchPackage(app.packageName) },
+                            onException = { saveSet("exceptions", exceptions + app.packageName) },
+                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onPersistent = {
+                                val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
+                                saveSet("persistent_apps", next)
+                            },
+                            onRemove = {
+                                if (allMode) saveSet("exceptions", exceptions - app.packageName)
+                                else saveSet("custom_selection", customApps - app.packageName)
+                            },
+                            removeLabel = tr("Remove from list", "حذف از فهرست")
+                        )
+                    }
+                }
+                item {
+                    TextButton(onClick = { openPicker(if (allMode) "exceptions" else "custom_selection") }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Add, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (allMode) tr("Add to exception list", "افزودن به استثناها") else tr("Add to custom list", "افزودن به فهرست سفارشی"))
+                    }
+                }
             }
-            IconButton(onClick = { showSettings = true }) {
-                Icon(Icons.Rounded.Settings, contentDescription = "تنظیمات")
+
+            item {
+                SectionHeader(
+                    title = tr("Launched apps", "برنامه‌های اجراشده"),
+                    count = runningItems.size,
+                    expanded = expandedLaunched,
+                    onExpand = { expandedLaunched = !expandedLaunched },
+                    trailing = {
+                        TextButton(onClick = { performClose(runningItems.map { it.packageName }.toSet(), tr("Launched apps", "برنامه‌های اجراشده")) }) {
+                            Text(tr("Close", "بستن"))
+                        }
+                    }
+                )
             }
-        }
-
-        RamUsageCard(totalBytes = memory.first, availableBytes = memory.second)
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(17.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(13.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                Metric(value = apps.size.toString(), label = "برنامه‌ها")
-                Metric(value = visibleApps.size.toString(), label = "نمایش")
-                Metric(value = selected.size.toString(), label = "انتخاب")
-                Metric(value = exceptions.size.toString(), label = "استثنا")
+            if (expandedLaunched) {
+                if (runningItems.isEmpty()) {
+                    item { EmptyRow(tr("No launched apps found.", "برنامهٔ اجراشده‌ای پیدا نشد.")) }
+                } else {
+                    items(runningItems, key = { "running_" + it.packageName }) { app ->
+                        AppRow(
+                            item = app,
+                            context = context,
+                            isException = app.packageName in exceptions,
+                            isPersistent = app.packageName in persistentApps,
+                            isFailed = app.packageName in failures,
+                            onClose = { performClose(setOf(app.packageName), app.label) },
+                            onInfo = { openAppInfo(app.packageName) },
+                            onLaunch = { launchPackage(app.packageName) },
+                            onException = { saveSet("exceptions", exceptions + app.packageName) },
+                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onPersistent = {
+                                val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
+                                saveSet("persistent_apps", next)
+                            },
+                            onRemove = { performClose(setOf(app.packageName), app.label) },
+                            removeLabel = tr("Try to close", "تلاش برای بستن")
+                        )
+                    }
+                }
+                item {
+                    Text(
+                        if (liveProcessAccess) tr("Live process list obtained through Shizuku.", "فهرست پردازه‌ها به‌صورت زنده از طریق Shizuku خوانده شده است.")
+                        else tr("Recent-use fallback is shown. It is not a guaranteed live process list.", "فهرست استفادهٔ اخیر نمایش داده شده؛ این فهرست پردازه‌های زنده را تضمین نمی‌کند."),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                    if (!usageAccess) {
+                        TextButton(onClick = ::requestUsageAccess) { Text(tr("Enable usage access", "فعال‌سازی آمار استفاده")) }
+                    }
+                }
             }
-        }
 
-        if (!accessibilityEnabled && !(preferShizuku && shizukuAvailable)) {
-            PermissionCard(
-                title = "دسترسی دسترس‌پذیری لازم است",
-                description = "این دسترسی برای بازکردن صفحهٔ اطلاعات برنامه و انجام توقف اجباری لازم است.",
-                action = "فعال‌سازی",
-                onClick = ::openAccessibilitySettings
-            )
-        }
-        if (!usageAccess) {
-            PermissionCard(
-                title = "آمار استفاده اختیاری است",
-                description = "بدون این اجازه، تشخیص برنامه‌های اخیراً استفاده‌شده ممکن است ناقص باشد.",
-                action = "تنظیم",
-                onClick = ::openUsageSettings
-            )
+            item {
+                SectionHeader(
+                    title = tr("Persistent apps", "برنامه‌های ماندگار"),
+                    count = persistentItems.size,
+                    expanded = expandedPersistent,
+                    onExpand = { expandedPersistent = !expandedPersistent },
+                    addAction = { openPicker("persistent_apps") },
+                    addDescription = tr("Add persistent app", "افزودن برنامهٔ ماندگار")
+                )
+            }
+            if (expandedPersistent) {
+                if (persistentItems.isEmpty()) item { EmptyRow(tr("No persistent apps.", "برنامهٔ ماندگاری ثبت نشده است.")) }
+                else {
+                    items(persistentItems, key = { "persistent_" + it.packageName }) { app ->
+                        AppRow(
+                            item = app,
+                            context = context,
+                            isException = app.packageName in exceptions,
+                            isPersistent = true,
+                            isFailed = app.packageName in failures,
+                            onClose = { performClose(setOf(app.packageName), app.label) },
+                            onInfo = { openAppInfo(app.packageName) },
+                            onLaunch = { launchPackage(app.packageName) },
+                            onException = { saveSet("exceptions", exceptions + app.packageName) },
+                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onPersistent = { saveSet("persistent_apps", persistentApps - app.packageName) },
+                            onRemove = { saveSet("persistent_apps", persistentApps - app.packageName) },
+                            removeLabel = tr("Remove from persistent list", "حذف از فهرست ماندگار")
+                        )
+                    }
+                }
+            }
+
+            item {
+                SectionHeader(
+                    title = tr("System apps", "برنامه‌های سیستمی"),
+                    count = systemItems.size,
+                    expanded = expandedSystem,
+                    onExpand = { expandedSystem = !expandedSystem },
+                    trailing = {
+                        TextButton(onClick = { showAllSystem = !showAllSystem }) {
+                            Text(if (showAllSystem) tr("Running only", "فقط اجراشده") else tr("Show all", "نمایش همه"))
+                        }
+                    }
+                )
+            }
+            if (expandedSystem) {
+                if (systemItems.isEmpty()) item { EmptyRow(tr("No system apps in this list.", "برنامهٔ سیستمی در این فهرست نیست.")) }
+                else {
+                    items(systemItems, key = { "system_" + it.packageName }) { app ->
+                        AppRow(
+                            item = app,
+                            context = context,
+                            isException = app.packageName in exceptions,
+                            isPersistent = app.packageName in persistentApps,
+                            isFailed = app.packageName in failures,
+                            onClose = { performClose(setOf(app.packageName), app.label) },
+                            onInfo = { openAppInfo(app.packageName) },
+                            onLaunch = { launchPackage(app.packageName) },
+                            onException = { saveSet("exceptions", exceptions + app.packageName) },
+                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onPersistent = {
+                                val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
+                                saveSet("persistent_apps", next)
+                            },
+                            onRemove = { performClose(setOf(app.packageName), app.label) },
+                            removeLabel = tr("Try to close", "تلاش برای بستن")
+                        )
+                    }
+                }
+            }
+
+            if (showFailures) {
+                item {
+                    SectionHeader(
+                        title = tr("Closing failure", "خطاهای بستن"),
+                        count = failedItems.size,
+                        expanded = expandedFailures,
+                        onExpand = { expandedFailures = !expandedFailures },
+                        trailing = {
+                            IconButton(onClick = { saveSet("failed", emptySet()) }) {
+                                Icon(Icons.Rounded.Delete, contentDescription = tr("Clear failures", "پاک‌کردن خطاها"))
+                            }
+                        }
+                    )
+                }
+                if (expandedFailures) {
+                    if (failedItems.isEmpty()) item { EmptyRow(tr("No closing failures.", "خطای بستن ثبت نشده است.")) }
+                    else {
+                        items(failedItems, key = { "failed_" + it.packageName }) { app ->
+                            AppRow(
+                                item = app,
+                                context = context,
+                                isException = app.packageName in exceptions,
+                                isPersistent = app.packageName in persistentApps,
+                                isFailed = true,
+                                onClose = { performClose(setOf(app.packageName), app.label) },
+                                onInfo = { openAppInfo(app.packageName) },
+                                onLaunch = { launchPackage(app.packageName) },
+                                onException = { saveSet("exceptions", exceptions + app.packageName) },
+                                onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                                onPersistent = { saveSet("persistent_apps", persistentApps + app.packageName) },
+                                onRemove = { saveSet("failed", failures - app.packageName) },
+                                removeLabel = tr("Remove failure", "حذف از خطاها")
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                if (backupMessage.isNotBlank()) Text(backupMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                if (serviceMessage.isNotBlank()) Text(serviceMessage, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = filter == KillAppsFilter.RECENT,
-                onClick = { filter = KillAppsFilter.RECENT; selected = emptySet() },
-                label = { Text("اخیر") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.ALL,
-                onClick = { filter = KillAppsFilter.ALL; selected = emptySet() },
-                label = { Text("همه") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.LAUNCHED,
-                onClick = { filter = KillAppsFilter.LAUNCHED; selected = emptySet() },
-                label = { Text("اجراشده") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.PERSISTENT,
-                onClick = { filter = KillAppsFilter.PERSISTENT; selected = emptySet() },
-                label = { Text("ماندگار") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.SYSTEM,
-                onClick = { filter = KillAppsFilter.SYSTEM; selected = emptySet() },
-                label = { Text("سیستمی") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.CUSTOM,
-                onClick = { filter = KillAppsFilter.CUSTOM; selected = emptySet() },
-                label = { Text("سفارشی") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.EXCEPTIONS,
-                onClick = { filter = KillAppsFilter.EXCEPTIONS; selected = emptySet() },
-                label = { Text("استثناها") }
-            )
-            FilterChip(
-                selected = filter == KillAppsFilter.FAILED,
-                onClick = { filter = KillAppsFilter.FAILED; selected = emptySet() },
-                label = { Text("ناموفق‌ها") }
-            )
-        }
-
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("جست‌وجوی برنامه یا نام بسته") }
-        )
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = includeUser, onCheckedChange = { includeUser = it })
-                    Text("کاربری", style = MaterialTheme.typography.bodySmall)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = includeSystem, onCheckedChange = { includeSystem = it })
-                    Text("سیستمی", style = MaterialTheme.typography.bodySmall)
-                }
-                TextButton(onClick = {
-                    val allSelected = visibleApps.isNotEmpty() && visibleApps.all { it.packageName in selected }
-                    if (allSelected) {
-                        selected = selected - visibleApps.map { it.packageName }.toSet()
-                    } else {
-                        val selectable = if (filter == KillAppsFilter.EXCEPTIONS || filter == KillAppsFilter.FAILED) {
-                            visibleApps.map { it.packageName }.toSet()
-                        } else {
-                            visibleApps.filterNot { it.isProtected || it.packageName in exceptions }
-                                .map { it.packageName }.toSet()
-                        }
-                        selected = selected + selectable
-                    }
-                }) {
-                    Text(if (visibleApps.isNotEmpty() && visibleApps.all { it.packageName in selected }) "لغو انتخاب" else "انتخاب همه")
-                }
+            if (accessibilityRunning) {
+                OutlinedButton(
+                    onClick = { CleanKillAppsAccessibilityService.cancelCurrent() },
+                    modifier = Modifier.weight(1f)
+                ) { Text(tr("Cancel", "لغو عملیات")) }
             }
-        }
-
-        if (visibleApps.isEmpty()) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    when (filter) {
-                        KillAppsFilter.RECENT -> if (usageAccess) "برنامه‌ای در بازهٔ اخیر پیدا نشد." else "برای مشاهدهٔ فهرست اخیر، آمار استفاده را فعال کن."
-                        KillAppsFilter.ALL -> "برنامه‌ای پیدا نشد."
-                        KillAppsFilter.LAUNCHED -> "برنامهٔ اجراشده‌ای در هفت روز گذشته ثبت نشده است."
-                        KillAppsFilter.PERSISTENT -> "برنامهٔ ماندگاری پیدا نشد."
-                        KillAppsFilter.SYSTEM -> "برنامهٔ سیستمی پیدا نشد."
-                        KillAppsFilter.CUSTOM -> "فهرست سفارشی خالی است."
-                        KillAppsFilter.EXCEPTIONS -> "فهرست استثناها خالی است."
-                        KillAppsFilter.FAILED -> "مورد ناموفقی ثبت نشده است."
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(visibleApps, key = { it.packageName }) { item ->
-                    KillAppsRow(
-                        item = item,
-                        context = context,
-                        checked = item.packageName in selected,
-                        isException = item.packageName in exceptions,
-                        failed = item.packageName in failed,
-                        inExceptionView = filter == KillAppsFilter.EXCEPTIONS,
-                        onChecked = { checked ->
-                            selected = if (checked) selected + item.packageName else selected - item.packageName
-                        },
-                        onOpenSettings = { openAppSettings(item.packageName) },
-                        onLaunch = { launchApp(item.packageName) },
-                        onToggleException = { toggleException(item.packageName) },
-                        onToggleCustom = { toggleCustom(item.packageName) }
+            Button(
+                onClick = {
+                    performClose(
+                        closeTargets,
+                        if (allMode) tr("Close all running apps", "بستن همهٔ برنامه‌های اجراشده")
+                        else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده")
                     )
-                }
-            }
-        }
-
-        if (notice.isNotBlank()) {
-            Text(
-                notice,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        if (serviceStatus.isNotBlank()) {
-            Text(
-                serviceStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (filter == KillAppsFilter.LAUNCHED) {
-            Text(
-                "این فهرست براساس آمار استفادهٔ ۷ روز گذشته ساخته شده و به معنی فعال‌بودن قطعی پردازه در همین لحظه نیست.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        if (shizukuRunning) {
-            Text("در حال اجرای فرمان‌های توقف با Shizuku...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
-        if (operationRunning) {
-            OutlinedButton(
-                onClick = { CleanKillAppsAccessibilityService.cancelCurrent() },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("لغو عملیات")
-            }
-        }
-
-        if (filter == KillAppsFilter.CUSTOM) {
-            OutlinedButton(
-                onClick = {
-                    customSelection = customSelection - selected
-                    repository.setCustomSelection(customSelection)
-                    selected = emptySet()
-                    notice = "برنامه‌های انتخاب‌شده از فهرست سفارشی حذف شدند."
                 },
-                enabled = selected.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("حذف از فهرست سفارشی") }
-        } else if (filter == KillAppsFilter.EXCEPTIONS) {
-            OutlinedButton(
-                onClick = ::addOrRemoveExceptions,
-                enabled = selected.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.weight(2f),
+                enabled = closeTargets.isNotEmpty() && !operationRunning
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = null)
+                Icon(Icons.Rounded.StopCircle, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("حذف از فهرست استثناها")
-            }
-        } else if (filter != KillAppsFilter.FAILED) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        if (selected.isEmpty()) {
-                            notice = "ابتدا برنامه‌ها را انتخاب کن."
-                        } else {
-                            customSelection = customSelection + selected
-                            repository.setCustomSelection(customSelection)
-                            selected = emptySet()
-                            notice = "فهرست سفارشی ذخیره شد."
-                        }
-                    },
-                    enabled = selected.isNotEmpty(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("فهرست سفارشی")
-                }
-                OutlinedButton(
-                    onClick = ::addOrRemoveExceptions,
-                    enabled = selected.isNotEmpty(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Bookmark, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("استثنا")
-                }
-                Button(
-                    onClick = ::startClosing,
-                    enabled = selected.isNotEmpty(),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("شروع بستن")
-                }
-            }
-        } else {
-            OutlinedButton(
-                onClick = {
-                    failed = emptySet()
-                    repository.setFailed(emptySet())
-                    notice = "فهرست خطاها پاک شد."
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("پاک‌کردن فهرست خطاها")
+                Text(if (allMode) tr("Close all apps", "بستن همهٔ برنامه‌ها") else tr("Close selected apps", "بستن برنامه‌های انتخاب‌شده"))
             }
         }
     }
 
-    if (showSettings) {
+    if (settingsShown) {
+        KillAppsSettingsDialog(
+            theme = theme,
+            language = language,
+            showNotification = showNotification,
+            showProgress = showProgress,
+            showFailures = showFailures,
+            useShizuku = useShizuku,
+            shizukuAvailable = shizukuAvailable,
+            onTheme = onTheme,
+            onLanguage = onLanguage,
+            onNotification = {
+                if (it && Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    permissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else saveBool("show_notification", it)
+            },
+            onProgress = { saveBool("show_progress", it) },
+            onFailures = { saveBool("show_failures", it) },
+            onShizuku = { saveBool("use_shizuku", it) },
+            onAccessibility = ::requestAccessibility,
+            onUsage = ::requestUsageAccess,
+            onOverlay = ::requestOverlayAccess,
+            onBackup = onBackup,
+            onRestore = onRestore,
+            onDismiss = { settingsShown = false },
+            persian = isPersian
+        )
+    }
+
+    if (pickerShown) {
+        val candidates = apps.filterNot { it.protected }.filter {
+            pickerSearch.isBlank() ||
+                it.label.contains(pickerSearch, ignoreCase = true) ||
+                it.packageName.contains(pickerSearch, ignoreCase = true)
+        }
         AlertDialog(
-            onDismissRequest = { showSettings = false },
-            title = { Text("تنظیمات KillApps") },
+            onDismissRequest = { pickerShown = false },
+            title = {
+                Text(
+                    when (pickerKind) {
+                        "exceptions" -> tr("Exception list", "فهرست استثناها")
+                        "persistent_apps" -> tr("Persistent apps", "برنامه‌های ماندگار")
+                        else -> tr("Custom list", "فهرست سفارشی")
+                    }
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    OutlinedTextField(
+                        value = pickerSearch,
+                        onValueChange = { pickerSearch = it },
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("پنجرهٔ پیشرفت شناور", modifier = Modifier.weight(1f))
-                        Switch(
-                            checked = showProgress,
-                            onCheckedChange = {
-                                showProgress = it
-                                repository.setShowProgress(it)
-                            }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("استفاده از Shizuku در صورت دسترسی")
-                            Text(
-                                if (shizukuAvailable) "مجوز Shizuku فعال است؛ توقف مستقیم بدون بازکردن صفحهٔ تنظیمات انجام می‌شود."
-                                else "در صورت نبود مجوز Shizuku، از دسترس‌پذیری برای توقف برنامه‌ها استفاده می‌شود.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = preferShizuku,
-                            onCheckedChange = {
-                                preferShizuku = it
-                                repository.setUseShizuku(it)
-                            }
-                        )
-                    }
-                    Text(
-                        "پنجرهٔ شناور به اجازهٔ نمایش روی برنامه‌های دیگر نیاز دارد.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        singleLine = true,
+                        label = { Text(tr("Search apps", "جست‌وجوی برنامه‌ها")) }
                     )
-                    TextButton(onClick = {
-                        showSettings = false
-                        openOverlaySettings()
-                    }) { Text("مجوز پنجرهٔ شناور") }
-                    TextButton(onClick = {
-                        showSettings = false
-                        openAccessibilitySettings()
-                    }) { Text("تنظیم دسترس‌پذیری") }
-                    TextButton(onClick = {
-                        showSettings = false
-                        openUsageSettings()
-                    }) { Text("مجوز آمار استفاده") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(pickerSelection.size.toString() + " " + tr("selected", "انتخاب‌شده"), modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            val visible = candidates.map { it.packageName }.toSet()
+                            pickerSelection = if (visible.isNotEmpty() && visible.all { it in pickerSelection }) pickerSelection - visible else pickerSelection + visible
+                        }) { Text(tr("Select all", "انتخاب همه")) }
+                    }
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
+                        items(candidates, key = { it.packageName }) { app ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    pickerSelection = if (app.packageName in pickerSelection) pickerSelection - app.packageName else pickerSelection + app.packageName
+                                }.padding(vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = app.packageName in pickerSelection,
+                                    onCheckedChange = { checked ->
+                                        pickerSelection = if (checked) pickerSelection + app.packageName else pickerSelection - app.packageName
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showSettings = false }) { Text("بستن") }
+                TextButton(onClick = {
+                    val next = when (pickerKind) {
+                        "exceptions" -> exceptions + pickerSelection
+                        "persistent_apps" -> persistentApps + pickerSelection
+                        else -> customApps + pickerSelection
+                    }
+                    saveSet(pickerKind, next)
+                    pickerShown = false
+                }) { Text(tr("Save", "ذخیره")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickerShown = false }) { Text(tr("Cancel", "لغو")) }
             }
+        )
+    }
+
+    if (helpShown) {
+        AlertDialog(
+            onDismissRequest = { helpShown = false },
+            title = { Text(tr("Assistance", "راهنما")) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(tr("All apps closes eligible launched apps except those in the exception list.", "حالت همهٔ برنامه‌ها، برنامه‌های قابل‌بستنِ اجراشده را به‌جز موارد استثنا می‌بندد."))
+                    Text(tr("Custom list closes only apps you selected and that are currently detected as launched.", "فهرست سفارشی فقط برنامه‌های انتخاب‌شده‌ای را می‌بندد که اجراشده تشخیص داده شوند."))
+                    Text(tr("Shizuku provides the most direct process-list and force-stop route.", "Shizuku مسیر مستقیم‌تر برای فهرست پردازه‌ها و توقف اجباری را فراهم می‌کند."))
+                    Text(tr("Without Shizuku, Accessibility navigates Android App Info pages; this can vary between Huawei, Xiaomi, Samsung and Android versions.", "بدون Shizuku، دسترس‌پذیری وارد صفحهٔ اطلاعات برنامه در اندروید می‌شود؛ این صفحه در هواوی، شیائومی، سامسونگ و نسخه‌های مختلف اندروید فرق می‌کند."))
+                    Text(tr("Usage access is only a fallback for recent-use information, not proof of a live process.", "آمار استفاده فقط جایگزین اطلاعات برنامه‌های اخیر است و وجود پردازهٔ زنده را ثابت نمی‌کند."))
+                    Text(tr("The accessibility service only reads visible controls to operate the system Force stop screen.", "سرویس دسترس‌پذیری فقط کنترل‌های قابل‌مشاهده را برای کار با صفحهٔ توقف اجباری سیستم می‌خواند."))
+                }
+            },
+            confirmButton = { TextButton(onClick = { helpShown = false }) { Text(tr("Close", "بستن")) } }
+        )
+    }
+
+    if (aboutShown) {
+        AlertDialog(
+            onDismissRequest = { aboutShown = false },
+            title = { Text("Shayan Suite · KillApps") },
+            text = {
+                Text(tr(
+                    "App management and process-closing module. Independent implementation for Shayan Suite.",
+                    "ماژول مدیریت برنامه‌ها و بستن پردازه‌ها؛ پیاده‌سازی مستقل برای Shayan Suite."
+                ))
+            },
+            confirmButton = { TextButton(onClick = { aboutShown = false }) { Text(tr("Done", "تمام")) } }
+        )
+    }
+
+    if (resultShown) {
+        AlertDialog(
+            onDismissRequest = { resultShown = false },
+            title = { Text(resultTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(resultSucceeded.size.toString() + " " + tr("apps closed successfully", "برنامه با موفقیت بسته شد"), color = MaterialTheme.colorScheme.primary)
+                    Text(resultFailed.size.toString() + " " + tr("apps could not be closed", "برنامه بسته نشد"), color = if (resultFailed.isEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
+                    if (resultFailed.isNotEmpty()) {
+                        TextButton(onClick = { resultDetailShown = !resultDetailShown }) {
+                            Text(if (resultDetailShown) tr("Hide details", "مخفی‌کردن جزئیات") else tr("Show details", "نمایش جزئیات"))
+                        }
+                        if (resultDetailShown) {
+                            Column(modifier = Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState())) {
+                                resultFailed.forEach { pkg ->
+                                    Text(apps.firstOrNull { it.packageName == pkg }?.label ?: pkg, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row {
+                    if (resultFailed.isNotEmpty()) {
+                        TextButton(onClick = {
+                            val retry = resultFailed
+                            resultShown = false
+                            performClose(retry, tr("Retry closing failures", "تلاش دوباره برای بستن خطاها"))
+                        }) { Text(tr("Retry failed", "تلاش مجدد")) }
+                    }
+                    TextButton(onClick = { resultShown = false }) { Text(tr("Done", "تمام")) }
+                }
+            }
+        )
+    }
+
+    if (appDetailsShown && selectedApp != null) {
+        val app = selectedApp!!
+        var keepRunning by remember(app.packageName) { mutableStateOf(app.packageName in exceptions) }
+        var custom by remember(app.packageName) { mutableStateOf(app.packageName in customApps) }
+        var persistent by remember(app.packageName) { mutableStateOf(app.packageName in persistentApps) }
+        AlertDialog(
+            onDismissRequest = { appDetailsShown = false },
+            title = { Text(app.label) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(app.packageName, style = MaterialTheme.typography.labelSmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(keepRunning, onCheckedChange = { keepRunning = it })
+                        Text(tr("Keep running (exception)", "بازماندن برنامه (استثنا)"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(custom, onCheckedChange = { custom = it })
+                        Text(tr("Add to custom list", "افزودن به فهرست سفارشی"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(persistent, onCheckedChange = { persistent = it })
+                        Text(tr("Mark as persistent", "علامت‌گذاری به‌عنوان ماندگار"))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    saveSet("exceptions", if (keepRunning) exceptions + app.packageName else exceptions - app.packageName)
+                    saveSet("custom_selection", if (custom) customApps + app.packageName else customApps - app.packageName)
+                    saveSet("persistent_apps", if (persistent) persistentApps + app.packageName else persistentApps - app.packageName)
+                    appDetailsShown = false
+                }) { Text(tr("Save", "ذخیره")) }
+            },
+            dismissButton = { TextButton(onClick = { appDetailsShown = false }) { Text(tr("Cancel", "لغو")) } }
         )
     }
 }
 
-private fun readMemory(context: Context): Pair<Long, Long> {
-    return try {
-        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val info = ActivityManager.MemoryInfo()
-        manager.getMemoryInfo(info)
-        info.totalMem.coerceAtLeast(0L) to info.availMem.coerceIn(0L, info.totalMem.coerceAtLeast(0L))
-    } catch (_: Exception) {
-        0L to 0L
-    }
-}
-
-private fun formatMemory(bytes: Long): String {
-    val value = bytes / (1024.0 * 1024.0 * 1024.0)
-    return String.format(Locale.ROOT, "%.1f GB", value)
-}
-
 @Composable
-private fun RamUsageCard(totalBytes: Long, availableBytes: Long) {
-    val usedBytes = (totalBytes - availableBytes).coerceAtLeast(0L)
-    val fraction = if (totalBytes > 0L) (usedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
-    val percent = (fraction * 100f).toInt()
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(17.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(15.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(78.dp)) {
-                CircularProgressIndicator(
-                    progress = fraction,
-                    modifier = Modifier.fillMaxSize(),
-                    strokeWidth = 7.dp,
-                    trackColor = MaterialTheme.colorScheme.surface
-                )
-                Text("$percent%", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text("RAM", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text(
-                    formatMemory(usedBytes) + " استفاده‌شده از " + formatMemory(totalBytes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    formatMemory(availableBytes) + " در دسترس",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun Metric(value: String, label: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun PermissionCard(
-    title: String,
-    description: String,
-    action: String,
-    onClick: () -> Unit
+private fun KillAppsSettingsDialog(
+    theme: String,
+    language: String,
+    showNotification: Boolean,
+    showProgress: Boolean,
+    showFailures: Boolean,
+    useShizuku: Boolean,
+    shizukuAvailable: Boolean,
+    onTheme: (String) -> Unit,
+    onLanguage: (String) -> Unit,
+    onNotification: (Boolean) -> Unit,
+    onProgress: (Boolean) -> Unit,
+    onFailures: (Boolean) -> Unit,
+    onShizuku: (Boolean) -> Unit,
+    onAccessibility: () -> Unit,
+    onUsage: () -> Unit,
+    onOverlay: () -> Unit,
+    onBackup: () -> Unit,
+    onRestore: () -> Unit,
+    onDismiss: () -> Unit,
+    persian: Boolean
 ) {
+    fun tr(en: String, fa: String) = if (persian) fa else en
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("Settings", "تنظیمات")) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(tr("Language", "زبان"), fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = language == "system", onClick = { onLanguage("system") }, label = { Text(tr("System", "سیستم")) })
+                    FilterChip(selected = language == "en", onClick = { onLanguage("en") }, label = { Text("English") })
+                    FilterChip(selected = language == "fa", onClick = { onLanguage("fa") }, label = { Text("فارسی") })
+                }
+                Divider()
+                Text(tr("Theme", "پوسته"), fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(selected = theme == "system", onClick = { onTheme("system") }, label = { Text(tr("System", "سیستم")) })
+                    FilterChip(selected = theme == "light", onClick = { onTheme("light") }, label = { Text(tr("Light", "روشن")) })
+                    FilterChip(selected = theme == "dark", onClick = { onTheme("dark") }, label = { Text(tr("Dark", "تیره")) })
+                }
+                Divider()
+                SettingOption(tr("Show the notification", "نمایش اعلان"), showNotification, onNotification)
+                SettingOption(tr("Show the progress window", "نمایش پنجرهٔ پیشرفت"), showProgress, onProgress)
+                SettingOption(tr("Show closing failure list", "نمایش فهرست خطاهای بستن"), showFailures, onFailures)
+                SettingOption(
+                    tr("Use Shizuku when permission is granted", "استفاده از Shizuku در صورت داشتن مجوز"),
+                    useShizuku,
+                    onShizuku,
+                    if (shizukuAvailable) tr("Shizuku permission is available.", "مجوز Shizuku فعال است.") else tr("Shizuku permission is not available.", "مجوز Shizuku فعال نیست.")
+                )
+                Divider()
+                OutlinedButton(onClick = onAccessibility, modifier = Modifier.fillMaxWidth()) { Text(tr("Accessibility service settings", "تنظیمات دسترس‌پذیری")) }
+                OutlinedButton(onClick = onUsage, modifier = Modifier.fillMaxWidth()) { Text(tr("Usage access settings", "تنظیمات آمار استفاده")) }
+                OutlinedButton(onClick = onOverlay, modifier = Modifier.fillMaxWidth()) { Text(tr("Progress window permission", "مجوز پنجرهٔ پیشرفت")) }
+                Divider()
+                Text(tr("Backup and restore", "پشتیبان‌گیری و بازیابی"), fontWeight = FontWeight.SemiBold)
+                OutlinedButton(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Text(tr("Backup preferences and lists", "پشتیبان‌گیری از تنظیمات و فهرست‌ها")) }
+                OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Text(tr("Restore preferences and lists", "بازیابی تنظیمات و فهرست‌ها")) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Done", "تمام")) } }
+    )
+}
+
+@Composable
+private fun SettingOption(title: String, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun RamCard(info: RamInfo) {
+    val total = info.total.coerceAtLeast(1L)
+    val used = (info.total - info.available).coerceAtLeast(0L)
+    val fraction = (used.toFloat() / total.toFloat()).coerceIn(0f, 1f)
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(15.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().padding(13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.SemiBold)
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(modifier = Modifier.size(75.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(progress = fraction, modifier = Modifier.fillMaxSize(), strokeWidth = 7.dp)
+                Text((fraction * 100).toInt().toString() + "%", fontWeight = FontWeight.Bold)
             }
-            OutlinedButton(onClick = onClick) { Text(action) }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("RAM", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(formatRam(used) + " / " + formatRam(info.total), style = MaterialTheme.typography.bodySmall)
+                Text(formatRam(info.available) + " free memory", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
         }
     }
 }
 
 @Composable
-private fun KillAppsRow(
-    item: KillAppsPackage,
+private fun SectionHeader(
+    title: String,
+    count: Int,
+    expanded: Boolean,
+    onExpand: () -> Unit,
+    addAction: (() -> Unit)? = null,
+    addDescription: String = "Add",
+    trailing: @Composable () -> Unit = {}
+) {
+    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onExpand, modifier = Modifier.size(34.dp)) {
+            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null)
+        }
+        Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
+            Text(count.toString(), modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp), style = MaterialTheme.typography.labelMedium)
+        }
+        if (addAction != null) {
+            IconButton(onClick = addAction, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Rounded.Add, contentDescription = addDescription)
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun AppRow(
+    item: KillAppInfo,
     context: Context,
-    checked: Boolean,
     isException: Boolean,
-    failed: Boolean,
-    inExceptionView: Boolean,
-    onChecked: (Boolean) -> Unit,
-    onOpenSettings: () -> Unit,
+    isPersistent: Boolean,
+    isFailed: Boolean,
+    onClose: () -> Unit,
+    onInfo: () -> Unit,
     onLaunch: () -> Unit,
-    onToggleException: () -> Unit,
-    onToggleCustom: () -> Unit
+    onException: () -> Unit,
+    onCustom: () -> Unit,
+    onPersistent: () -> Unit,
+    onRemove: () -> Unit,
+    removeLabel: String
 ) {
     var menuExpanded by remember(item.packageName) { mutableStateOf(false) }
     val icon = remember(item.packageName) {
         try {
-            context.packageManager.getApplicationIcon(item.packageName)
-                .toBitmap(88, 88)
-                .asImageBitmap()
-        } catch (_: Exception) {
+            context.packageManager.getApplicationIcon(item.packageName).toBitmap(88, 88).asImageBitmap()
+        } catch (_: Throwable) {
             null
         }
     }
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !item.isProtected || inExceptionView) {
-                onChecked(!checked)
-            },
-        shape = RoundedCornerShape(13.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-    ) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(11.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            if (icon != null) {
-                Image(bitmap = icon, contentDescription = item.label, modifier = Modifier.size(39.dp))
-            } else {
-                Surface(modifier = Modifier.size(39.dp), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {}
-            }
+            if (icon != null) Image(bitmap = icon, contentDescription = item.label, modifier = Modifier.size(40.dp))
+            else Surface(modifier = Modifier.size(40.dp), shape = RoundedCornerShape(9.dp), color = MaterialTheme.colorScheme.surfaceVariant) {}
             Column(modifier = Modifier.weight(1f)) {
-                Text(item.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    item.packageName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (item.isSystem) SmallTag("سیستمی")
-                    if (item.isPersistent) SmallTag("ماندگار")
-                    if (isException) SmallTag("استثنا")
-                    if (failed) SmallTag("ناموفق")
-                    if (item.isProtected) SmallTag("محافظت‌شده")
+                Text(item.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (item.system) AppTag("System")
+                    if (item.persistentFlag || isPersistent) AppTag("Persistent")
+                    if (isException) AppTag("Exception")
+                    if (isFailed) AppTag("Failed")
+                    if (item.protected) AppTag("Protected")
                 }
             }
-            Checkbox(
-                checked = checked,
-                enabled = !item.isProtected || inExceptionView,
-                onCheckedChange = onChecked
-            )
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "گزینه‌های ${item.label}")
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "App options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(
-                        text = { Text("باز کردن برنامه") },
-                        onClick = { menuExpanded = false; onLaunch() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("اطلاعات برنامه") },
-                        onClick = { menuExpanded = false; onOpenSettings() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (isException) "حذف از استثناها" else "افزودن به استثناها") },
-                        onClick = { menuExpanded = false; onToggleException() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("افزودن/حذف از فهرست سفارشی") },
-                        onClick = { menuExpanded = false; onToggleCustom() }
-                    )
+                    DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
+                    DropdownMenuItem(text = { Text("App info") }, onClick = { menuExpanded = false; onInfo() })
+                    DropdownMenuItem(text = { Text("Open app") }, onClick = { menuExpanded = false; onLaunch() })
+                    DropdownMenuItem(text = { Text(if (isException) "Remove from exception list" else "Add to exception list") }, onClick = { menuExpanded = false; onException() })
+                    DropdownMenuItem(text = { Text("Add to custom list") }, onClick = { menuExpanded = false; onCustom() })
+                    DropdownMenuItem(text = { Text(if (isPersistent) "Remove from persistent list" else "Add to persistent list") }, onClick = { menuExpanded = false; onPersistent() })
+                    DropdownMenuItem(text = { Text(removeLabel) }, onClick = { menuExpanded = false; onRemove() })
                 }
             }
         }
@@ -1057,16 +1498,31 @@ private fun KillAppsRow(
 }
 
 @Composable
-private fun SmallTag(text: String) {
-    Surface(
-        shape = RoundedCornerShape(5.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Text(
-            text,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+private fun AppTag(value: String) {
+    Surface(shape = RoundedCornerShape(5.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Text(value, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@Composable
+private fun EmptyRow(message: String) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Text(message, modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun readRam(context: Context): RamInfo {
+    return try {
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        RamInfo(info.totalMem.coerceAtLeast(0L), info.availMem.coerceIn(0L, info.totalMem.coerceAtLeast(0L)))
+    } catch (_: Throwable) {
+        RamInfo(0L, 0L)
+    }
+}
+
+private fun formatRam(bytes: Long): String {
+    val mib = bytes.toDouble() / (1024.0 * 1024.0)
+    return String.format(Locale.ROOT, "%.0f MB", mib)
 }
