@@ -1,20 +1,24 @@
 package com.shayan.apphub.killapps
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 
 internal object CleanKillAppsProgressWindow {
     private var manager: WindowManager? = null
     private var root: LinearLayout? = null
-    private var progress: ProgressBar? = null
+    private var progress: CircleProgressView? = null
     private var title: TextView? = null
     private var message: TextView? = null
     private var cancelAction: (() -> Unit)? = null
@@ -44,7 +48,7 @@ internal object CleanKillAppsProgressWindow {
         }
 
         val heading = TextView(context).apply {
-            text = "در حال پردازش برنامه‌ها"
+            text = "در حال بستن برنامه‌ها..."
             textSize = 19f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(0xFFFFFFFF.toInt())
@@ -58,19 +62,16 @@ internal object CleanKillAppsProgressWindow {
             )
         )
 
-        val progressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        val progressView = CircleProgressView(context).apply {
             max = total.coerceAtLeast(1)
-            progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(0xFF47C5A6.toInt())
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF536170.toInt())
+            value = 0
         }
-        val progressParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(9)
-        ).apply {
-            topMargin = dp(18)
-        }
-        container.addView(progressBar, progressParams)
+        container.addView(
+            progressView,
+            LinearLayout.LayoutParams(dp(132), dp(132)).apply {
+                topMargin = dp(22)
+            }
+        )
 
         val appLabel = TextView(context).apply {
             text = "آماده‌سازی"
@@ -118,14 +119,13 @@ internal object CleanKillAppsProgressWindow {
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(18)
+            gravity = Gravity.CENTER
             windowAnimations = android.R.style.Animation_Dialog
         }
 
@@ -133,7 +133,7 @@ internal object CleanKillAppsProgressWindow {
             windowManager.addView(container, params)
             manager = windowManager
             root = container
-            progress = progressBar
+            progress = progressView
             title = appLabel
             message = statusLabel
             totalItems = total.coerceAtLeast(1)
@@ -148,7 +148,7 @@ internal object CleanKillAppsProgressWindow {
     fun update(completed: Int, total: Int, appName: String, messageText: String) {
         totalItems = total.coerceAtLeast(1)
         progress?.max = totalItems
-        progress?.progress = completed.coerceIn(0, totalItems)
+        progress?.value = completed.coerceIn(0, totalItems)
         title?.text = appName
         message?.text = messageText + "  (" + completed.coerceIn(0, totalItems) + "/" + total + ")"
     }
@@ -169,5 +169,42 @@ internal object CleanKillAppsProgressWindow {
         message = null
         cancelAction = null
         totalItems = 0
+    }
+}
+
+private class CircleProgressView(context: Context) : View(context) {
+    private val density = resources.displayMetrics.density
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 7f * density
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val arc = RectF()
+    var max: Int = 1
+    var value: Int = 0
+        set(newValue) {
+            field = newValue.coerceIn(0, max.coerceAtLeast(1))
+            invalidate()
+        }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = minOf(width, height) / 2f - ringPaint.strokeWidth
+        arc.set(cx - radius, cy - radius, cx + radius, cy + radius)
+        ringPaint.color = 0x55FFFFFF
+        canvas.drawArc(arc, 0f, 360f, false, ringPaint)
+        ringPaint.color = 0xFFFFFFFF.toInt()
+        val fraction = value.toFloat() / max.coerceAtLeast(1).toFloat()
+        canvas.drawArc(arc, -90f, fraction * 360f, false, ringPaint)
+        textPaint.textSize = 25f * density
+        val baseline = cy - (textPaint.ascent() + textPaint.descent()) / 2f
+        canvas.drawText((fraction * 100f).toInt().toString() + "%", cx, baseline, textPaint)
     }
 }

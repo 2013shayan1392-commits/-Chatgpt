@@ -46,6 +46,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -968,6 +970,7 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            persian = isPersian,
                             rowType = "target",
                             isException = app.packageName in exceptions,
                             isPersistent = app.packageName in persistentApps,
@@ -1020,6 +1023,7 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            persian = isPersian,
                             rowType = "running",
                             isException = app.packageName in exceptions,
                             isPersistent = app.packageName in persistentApps,
@@ -1070,6 +1074,7 @@ private fun KillAppsMainScreen(
                         AppRow(
                             item = app,
                             context = context,
+                            persian = isPersian,
                             rowType = "persistent",
                             isException = app.packageName in exceptions,
                             isPersistent = true,
@@ -1132,6 +1137,7 @@ private fun KillAppsMainScreen(
                             AppRow(
                                 item = app,
                                 context = context,
+                            persian = isPersian,
                             rowType = "failed",
                                 isException = app.packageName in exceptions,
                                 isPersistent = app.packageName in persistentApps,
@@ -1231,6 +1237,7 @@ private fun KillAppsMainScreen(
                                 AppRow(
                                     item = app,
                                     context = context,
+                            persian = isPersian,
                                     rowType = "system",
                                     isException = app.packageName in exceptions,
                                     isPersistent = app.packageName in persistentApps,
@@ -1617,6 +1624,7 @@ private fun AppRow(
     item: KillAppInfo,
     context: Context,
     rowType: String,
+    persian: Boolean,
     isException: Boolean,
     isPersistent: Boolean,
     isFailed: Boolean,
@@ -1630,62 +1638,131 @@ private fun AppRow(
     onRemove: () -> Unit,
     removeLabel: String
 ) {
+    fun tr(en: String, fa: String) = if (persian) fa else en
     var menuExpanded by remember(item.packageName) { mutableStateOf(false) }
     val icon = remember(item.packageName) {
         try {
-            context.packageManager.getApplicationIcon(item.packageName).toBitmap(88, 88).asImageBitmap()
+            context.packageManager.getApplicationIcon(item.packageName)
+                .toBitmap(88, 88)
+                .asImageBitmap()
         } catch (_: Throwable) {
             null
         }
     }
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(11.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = rowType == "target") { onSettings() },
+        shape = RoundedCornerShape(9.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            if (icon != null) Image(bitmap = icon, contentDescription = item.label, modifier = Modifier.size(40.dp))
-            else Surface(modifier = Modifier.size(40.dp), shape = RoundedCornerShape(9.dp), color = MaterialTheme.colorScheme.surfaceVariant) {}
-            Column(modifier = Modifier.weight(1f)) {
-                Text(item.label, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(item.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (item.system) AppTag("System")
-                    if (item.persistentFlag || isPersistent) AppTag("Persistent")
-                    if (isException) AppTag("Exception")
-                    if (isFailed) AppTag("Failed")
-                    if (item.protected) AppTag("Protected")
-                }
+            if (icon != null) {
+                Image(bitmap = icon, contentDescription = item.label, modifier = Modifier.size(38.dp))
+            } else {
+                Surface(
+                    modifier = Modifier.size(38.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {}
             }
+
+            Text(
+                item.label,
+                modifier = Modifier.weight(1f),
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            when (rowType) {
+                "running" -> {
+                    IconButton(onClick = onCustom, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Add, contentDescription = tr("Add to custom list", "افزودن به فهرست سفارشی"))
+                    }
+                    IconButton(onClick = onException, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.Bookmark,
+                            contentDescription = tr("Add to exception list", "افزودن به فهرست استثناها"),
+                            tint = if (isException) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                "persistent" -> {
+                    IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = tr("Remove", "حذف"))
+                    }
+                    IconButton(onClick = onException, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.Bookmark,
+                            contentDescription = tr("Add to exception list", "افزودن به فهرست استثناها"),
+                            tint = if (isException) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                "failed" -> {
+                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = tr("Try to close", "تلاش برای بستن"))
+                    }
+                    IconButton(onClick = onRemove, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = tr("Remove", "حذف"))
+                    }
+                }
+                "system" -> {
+                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.StopCircle, contentDescription = tr("Try to close", "تلاش برای بستن"))
+                    }
+                    IconButton(onClick = onException, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            Icons.Rounded.Bookmark,
+                            contentDescription = tr("Add to exception list", "افزودن به فهرست استثناها"),
+                            tint = if (isException) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                else -> Unit
+            }
+
             Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "App options")
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = tr("More options", "گزینه‌های بیشتر"))
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                    DropdownMenuItem(text = { Text("Settings") }, onClick = { menuExpanded = false; onSettings() })
-                    DropdownMenuItem(text = { Text("App info") }, onClick = { menuExpanded = false; onInfo() })
-                    when (rowType) {
-                        "target" -> {
-                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
-                        }
-                        "running" -> {
-                            DropdownMenuItem(text = { Text("Add to custom list") }, onClick = { menuExpanded = false; onCustom() })
-                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
-                        }
-                        "persistent" -> {
-                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
-                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
-                        }
-                        "failed" -> {
-                            DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
-                            DropdownMenuItem(text = { Text("Remove") }, onClick = { menuExpanded = false; onRemove() })
-                        }
-                        else -> {
-                            DropdownMenuItem(text = { Text("Try to close") }, onClick = { menuExpanded = false; onClose() })
-                            DropdownMenuItem(text = { Text("Add to exception list") }, onClick = { menuExpanded = false; onException() })
-                        }
+                    DropdownMenuItem(
+                        text = { Text(tr("Settings", "تنظیمات")) },
+                        onClick = { menuExpanded = false; onSettings() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("App info", "اطلاعات برنامه")) },
+                        onClick = { menuExpanded = false; onInfo() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(tr("Open app", "بازکردن برنامه")) },
+                        onClick = { menuExpanded = false; onLaunch() }
+                    )
+                    if (rowType == "target") {
+                        DropdownMenuItem(
+                            text = { Text(tr("Remove", "حذف")) },
+                            onClick = { menuExpanded = false; onRemove() }
+                        )
                     }
-                    DropdownMenuItem(text = { Text("Open app") }, onClick = { menuExpanded = false; onLaunch() })
+                    if (rowType == "failed") {
+                        DropdownMenuItem(
+                            text = { Text(tr("Try to close", "تلاش برای بستن")) },
+                            onClick = { menuExpanded = false; onClose() }
+                        )
+                    }
+                    if (rowType == "running" && !isException) {
+                        DropdownMenuItem(
+                            text = { Text(tr("Add to exception list", "افزودن به فهرست استثناها")) },
+                            onClick = { menuExpanded = false; onException() }
+                        )
+                    }
                 }
             }
         }
