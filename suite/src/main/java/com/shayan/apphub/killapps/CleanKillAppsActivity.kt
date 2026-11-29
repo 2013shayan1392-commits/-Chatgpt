@@ -232,7 +232,8 @@ private class KillAppsStore(context: Context) {
         val settings = JSONObject()
         listOf(
             "user_apps", "system_apps", "close_all_apps", "use_shizuku",
-            "show_progress", "show_notification", "show_failures"
+            "show_progress", "show_notification", "show_failures",
+            "expand_targets", "expand_launched", "expand_persistent", "expand_system"
         ).forEach { key -> settings.put(key, getBool(key, defaultBool(key))) }
         root.put("settings", settings)
         root.put("theme", getString("theme", "system"))
@@ -256,7 +257,8 @@ private class KillAppsStore(context: Context) {
             val settings = root.optJSONObject("settings") ?: JSONObject()
             listOf(
                 "user_apps", "system_apps", "close_all_apps", "use_shizuku",
-                "show_progress", "show_notification", "show_failures"
+                "show_progress", "show_notification", "show_failures",
+                "expand_targets", "expand_launched", "expand_persistent", "expand_system"
             ).forEach { key -> setBool(key, settings.optBoolean(key, defaultBool(key))) }
             setString("theme", root.optString("theme", "system"))
             setString("language", root.optString("language", "system"))
@@ -431,10 +433,10 @@ private fun KillAppsMainScreen(
     var pickerKind by remember { mutableStateOf("custom_selection") }
     var pickerSelection by remember { mutableStateOf(emptySet<String>()) }
     var pickerSearch by remember { mutableStateOf("") }
-    var expandedTargets by remember { mutableStateOf(true) }
-    var expandedLaunched by remember { mutableStateOf(true) }
-    var expandedPersistent by remember { mutableStateOf(true) }
-    var expandedSystem by remember { mutableStateOf(false) }
+    var expandedTargets by remember { mutableStateOf(store.getBool("expand_targets", true)) }
+    var expandedLaunched by remember { mutableStateOf(store.getBool("expand_launched", true)) }
+    var expandedPersistent by remember { mutableStateOf(store.getBool("expand_persistent", true)) }
+    var expandedSystem by remember { mutableStateOf(store.getBool("expand_system", false)) }
     var systemPageShown by remember { mutableStateOf(false) }
     var expandedFailures by remember { mutableStateOf(true) }
     var showAllSystem by remember { mutableStateOf(false) }
@@ -750,6 +752,11 @@ private fun KillAppsMainScreen(
         }
     }
 
+    LaunchedEffect(expandedTargets) { store.setBool("expand_targets", expandedTargets) }
+    LaunchedEffect(expandedLaunched) { store.setBool("expand_launched", expandedLaunched) }
+    LaunchedEffect(expandedPersistent) { store.setBool("expand_persistent", expandedPersistent) }
+    LaunchedEffect(expandedSystem) { store.setBool("expand_system", expandedSystem) }
+
     LaunchedEffect(refreshTick) {
         reloadApps()
         updateRunningList()
@@ -1018,8 +1025,14 @@ private fun KillAppsMainScreen(
                             onClose = { performClose(setOf(app.packageName), app.label) },
                             onInfo = { openAppInfo(app.packageName) },
                             onLaunch = { launchPackage(app.packageName) },
-                            onException = { saveSet("exceptions", exceptions + app.packageName) },
-                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onException = {
+                                val next = if (app.packageName in exceptions) exceptions - app.packageName else exceptions + app.packageName
+                                saveSet("exceptions", next)
+                            },
+                            onCustom = {
+                                val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
+                                saveSet("custom_selection", next)
+                            },
                             onPersistent = {
                                 val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
                                 saveSet("persistent_apps", next)
@@ -1066,8 +1079,14 @@ private fun KillAppsMainScreen(
                             onClose = { performClose(setOf(app.packageName), app.label) },
                             onInfo = { openAppInfo(app.packageName) },
                             onLaunch = { launchPackage(app.packageName) },
-                            onException = { saveSet("exceptions", exceptions + app.packageName) },
-                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onException = {
+                                val next = if (app.packageName in exceptions) exceptions - app.packageName else exceptions + app.packageName
+                                saveSet("exceptions", next)
+                            },
+                            onCustom = {
+                                val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
+                                saveSet("custom_selection", next)
+                            },
                             onPersistent = {
                                 val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
                                 saveSet("persistent_apps", next)
@@ -1117,8 +1136,14 @@ private fun KillAppsMainScreen(
                             onClose = { performClose(setOf(app.packageName), app.label) },
                             onInfo = { openAppInfo(app.packageName) },
                             onLaunch = { launchPackage(app.packageName) },
-                            onException = { saveSet("exceptions", exceptions + app.packageName) },
-                            onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                            onException = {
+                                val next = if (app.packageName in exceptions) exceptions - app.packageName else exceptions + app.packageName
+                                saveSet("exceptions", next)
+                            },
+                            onCustom = {
+                                val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
+                                saveSet("custom_selection", next)
+                            },
                             onPersistent = { saveSet("persistent_apps", persistentApps - app.packageName) },
                             onRemove = { saveSet("persistent_apps", persistentApps - app.packageName) },
                             onSettings = { selectedApp = app; appDetailsShown = true },
@@ -1180,8 +1205,14 @@ private fun KillAppsMainScreen(
                                 onClose = { performClose(setOf(app.packageName), app.label) },
                                 onInfo = { openAppInfo(app.packageName) },
                                 onLaunch = { launchPackage(app.packageName) },
-                                onException = { saveSet("exceptions", exceptions + app.packageName) },
-                                onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                                onException = {
+                                val next = if (app.packageName in exceptions) exceptions - app.packageName else exceptions + app.packageName
+                                saveSet("exceptions", next)
+                            },
+                                onCustom = {
+                                val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
+                                saveSet("custom_selection", next)
+                            },
                                 onPersistent = { saveSet("persistent_apps", persistentApps + app.packageName) },
                                 onRemove = { saveSet("failed", failures - app.packageName) },
                             onSettings = { selectedApp = app; appDetailsShown = true },
@@ -1265,8 +1296,14 @@ private fun KillAppsMainScreen(
                                     onInfo = { openAppInfo(app.packageName) },
                                     onSettings = { selectedApp = app; appDetailsShown = true },
                                     onLaunch = { launchPackage(app.packageName) },
-                                    onException = { saveSet("exceptions", exceptions + app.packageName) },
-                                    onCustom = { saveSet("custom_selection", customApps + app.packageName) },
+                                    onException = {
+                                val next = if (app.packageName in exceptions) exceptions - app.packageName else exceptions + app.packageName
+                                saveSet("exceptions", next)
+                            },
+                                    onCustom = {
+                                val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
+                                saveSet("custom_selection", next)
+                            },
                                     onPersistent = {
                                         val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
                                         saveSet("persistent_apps", next)
@@ -1378,12 +1415,9 @@ private fun KillAppsMainScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val next = when (pickerKind) {
-                        "exceptions" -> exceptions + pickerSelection
-                        "persistent_apps" -> persistentApps + pickerSelection
-                        else -> customApps + pickerSelection
-                    }
-                    saveSet(pickerKind, next)
+                    // pickerSelection is initialized from the current list, so it is the
+                    // complete desired state. Merging it with the old set made removals impossible.
+                    saveSet(pickerKind, pickerSelection)
                     pickerShown = false
                 }) { Text(tr("Save", "ذخیره")) }
             },
@@ -1476,6 +1510,20 @@ private fun KillAppsMainScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(app.packageName, style = MaterialTheme.typography.labelSmall)
+                    val appVersion = remember(app.packageName) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            context.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "—"
+                        } catch (_: Throwable) {
+                            "—"
+                        }
+                    }
+                    Text(tr("Version", "نسخه") + ": " + appVersion, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        if (app.system) tr("System application", "برنامهٔ سیستمی") else tr("User application", "برنامهٔ کاربری"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(keepRunning, onCheckedChange = { keepRunning = it })
                         Text(tr("Keep running (exception)", "بازماندن برنامه (استثنا)"))
@@ -1491,12 +1539,18 @@ private fun KillAppsMainScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    saveSet("exceptions", if (keepRunning) exceptions + app.packageName else exceptions - app.packageName)
-                    saveSet("custom_selection", if (custom) customApps + app.packageName else customApps - app.packageName)
-                    saveSet("persistent_apps", if (persistent) persistentApps + app.packageName else persistentApps - app.packageName)
-                    appDetailsShown = false
-                }) { Text(tr("Save", "ذخیره")) }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = {
+                        appDetailsShown = false
+                        openAppInfo(app.packageName)
+                    }) { Text(tr("App info", "اطلاعات برنامه")) }
+                    TextButton(onClick = {
+                        saveSet("exceptions", if (keepRunning) exceptions + app.packageName else exceptions - app.packageName)
+                        saveSet("custom_selection", if (custom) customApps + app.packageName else customApps - app.packageName)
+                        saveSet("persistent_apps", if (persistent) persistentApps + app.packageName else persistentApps - app.packageName)
+                        appDetailsShown = false
+                    }) { Text(tr("Save", "ذخیره")) }
+                }
             },
             dismissButton = { TextButton(onClick = { appDetailsShown = false }) { Text(tr("Cancel", "لغو")) } }
         )
@@ -1691,13 +1745,25 @@ private fun AppRow(
                 ) {}
             }
 
-            Text(
-                item.label,
+            Column(
                 modifier = Modifier.weight(1f),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    item.label,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (item.system || isException || isPersistent || isFailed) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (item.system) AppTag(tr("System", "سیستمی"))
+                        if (isException) AppTag(tr("Exception", "استثنا"))
+                        if (isPersistent) AppTag(tr("Persistent", "ماندگار"))
+                        if (isFailed) AppTag(tr("Failed", "ناموفق"))
+                    }
+                }
+            }
 
             when (rowType) {
                 "running" -> {
@@ -1764,22 +1830,28 @@ private fun AppRow(
                         text = { Text(tr("Open app", "بازکردن برنامه")) },
                         onClick = { menuExpanded = false; onLaunch() }
                     )
-                    if (rowType == "target") {
-                        DropdownMenuItem(
-                            text = { Text(tr("Remove", "حذف")) },
-                            onClick = { menuExpanded = false; onRemove() }
-                        )
-                    }
-                    if (rowType == "failed") {
+                    if (rowType != "target") {
                         DropdownMenuItem(
                             text = { Text(tr("Try to close", "تلاش برای بستن")) },
                             onClick = { menuExpanded = false; onClose() }
                         )
                     }
-                    if (rowType == "running" && !isException) {
+                    DropdownMenuItem(
+                        text = { Text(if (isException) tr("Remove from exception list", "حذف از فهرست استثناها") else tr("Add to exception list", "افزودن به فهرست استثناها")) },
+                        onClick = { menuExpanded = false; onException() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (item.packageName in emptySet<String>()) tr("Remove from custom list", "حذف از فهرست سفارشی") else tr("Toggle custom list", "تغییر فهرست سفارشی")) },
+                        onClick = { menuExpanded = false; onCustom() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (isPersistent) tr("Remove from persistent list", "حذف از فهرست ماندگار") else tr("Add to persistent list", "افزودن به فهرست ماندگار")) },
+                        onClick = { menuExpanded = false; onPersistent() }
+                    )
+                    if (rowType == "target" || rowType == "persistent" || rowType == "failed") {
                         DropdownMenuItem(
-                            text = { Text(tr("Add to exception list", "افزودن به فهرست استثناها")) },
-                            onClick = { menuExpanded = false; onException() }
+                            text = { Text(tr("Remove from this list", "حذف از این فهرست")) },
+                            onClick = { menuExpanded = false; onRemove() }
                         )
                     }
                 }
