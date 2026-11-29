@@ -269,7 +269,8 @@ private class KillAppsStore(context: Context) {
     }
 
     private fun defaultBool(key: String) = when (key) {
-        "user_apps", "close_all_apps", "use_shizuku", "show_progress", "show_failures" -> true
+        "user_apps", "close_all_apps", "use_shizuku", "show_progress", "show_failures",
+        "expand_targets", "expand_launched", "expand_persistent" -> true
         else -> false
     }
 }
