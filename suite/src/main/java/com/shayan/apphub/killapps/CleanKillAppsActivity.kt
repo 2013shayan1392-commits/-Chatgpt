@@ -1213,7 +1213,10 @@ private fun KillAppsMainScreen(
                                 val next = if (app.packageName in customApps) customApps - app.packageName else customApps + app.packageName
                                 saveSet("custom_selection", next)
                             },
-                                onPersistent = { saveSet("persistent_apps", persistentApps + app.packageName) },
+                                onPersistent = {
+                                val next = if (app.packageName in persistentApps) persistentApps - app.packageName else persistentApps + app.packageName
+                                saveSet("persistent_apps", next)
+                            },
                                 onRemove = { saveSet("failed", failures - app.packageName) },
                             onSettings = { selectedApp = app; appDetailsShown = true },
                                 removeLabel = tr("Remove failure", "حذف از خطاها")
@@ -1841,7 +1844,7 @@ private fun AppRow(
                         onClick = { menuExpanded = false; onException() }
                     )
                     DropdownMenuItem(
-                        text = { Text(if (item.packageName in emptySet<String>()) tr("Remove from custom list", "حذف از فهرست سفارشی") else tr("Toggle custom list", "تغییر فهرست سفارشی")) },
+                        text = { Text(tr("Add or remove from custom list", "افزودن یا حذف از فهرست سفارشی")) },
                         onClick = { menuExpanded = false; onCustom() }
                     )
                     DropdownMenuItem(
