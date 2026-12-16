@@ -4,9 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ContentUris
-import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.view.Gravity
 import android.view.ViewGroup
@@ -24,15 +24,24 @@ class MainActivity : Activity() {
     private lateinit var deleteButton: Button
 
     data class AccountCount(val label: String, val count: Int)
-    data class ContactSnapshot(val total: Int, val accounts: List<AccountCount>, val rawIds: List<Long>)
+    data class Snapshot(
+        val contactIds: List<Long>,
+        val accounts: List<AccountCount>,
+        val callLogIds: List<Long>,
+        val callLogReadable: Boolean
+    )
+
+    private val requiredPermissions = arrayOf(
+        Manifest.permission.READ_CONTACTS,
+        Manifest.permission.WRITE_CONTACTS,
+        Manifest.permission.READ_CALL_LOG,
+        Manifest.permission.WRITE_CALL_LOG
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
-        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS), 41)
-        } else refresh()
+        requestMissingPermissions()
     }
 
     private fun buildUi() {
@@ -46,8 +55,8 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         val title = TextView(this).apply {
-            text = "پاک‌سازی مخاطبین"
-            textSize = 25f
+            text = "پاک‌سازی مخاطبین و سوابق تماس"
+            textSize = 23f
             gravity = Gravity.CENTER
             setPadding(0, 12, 0, 22)
         }
@@ -60,16 +69,16 @@ class MainActivity : Activity() {
             setPadding(0, 8, 0, 18)
         }
         val warning = TextView(this).apply {
-            text = "هشدار: حذف مخاطبین ممکن است با همگام‌سازی به حساب‌های متصل منتقل شود. نسخه‌های پشتیبان و دستگاه‌های دیگر تحت کنترل این برنامه نیستند. مخاطبین سیم‌کارت فقط در صورت نمایش توسط ارائه‌دهنده مخاطبین اندروید قابل شناسایی هستند."
+            text = "هشدار: حذف مخاطبین و سوابق تماس برگشت‌پذیر نیست. دسترسی به سوابق تماس در اندروید محدود است و ممکن است دستگاه اجازه خواندن یا حذف آن را به این برنامه ندهد. مخاطبین و سوابقی که سیستم در اختیار برنامه نگذارد قابل حذف نیستند. نسخه‌های پشتیبان و اطلاعات همگام‌سازی‌شده خارج از کنترل این برنامه‌اند."
             textSize = 14f
             setPadding(0, 12, 0, 18)
         }
         scanButton = Button(this).apply {
-            text = "بررسی دوباره مخاطبین"
+            text = "بررسی دوباره"
             setOnClickListener { refresh() }
         }
         deleteButton = Button(this).apply {
-            text = "حذف همه مخاطبین شناسایی‌شده"
+            text = "حذف مخاطبین و سوابق تماس"
             isEnabled = false
             setOnClickListener { confirmDelete() }
         }
@@ -84,93 +93,179 @@ class MainActivity : Activity() {
 
     private fun matchWidth() = LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT)
 
-    private fun refresh() {
-        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            summary.text = "برای شمارش و حذف مخاطبین باید مجوز مخاطبین را از تنظیمات برنامه بدهید."
-            details.text = ""
-            deleteButton.isEnabled = false
-            return
+    private fun requestMissingPermissions() {
+        val missing = requiredPermissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
-        val snapshot = readSnapshot()
-        summary.text = "تعداد رکوردهای مخاطب قابل‌دسترسی: ${snapshot.total}"
-        details.text = if (snapshot.accounts.isEmpty()) "مخاطبی پیدا نشد." else
-            snapshot.accounts.joinToString("\n") { "${it.label}: ${it.count}" } +
-                "\n\nتوجه: هر مخاطب ممکن است چند رکورد داشته باشد؛ عدد بالا تعداد رکوردهای خام است."
-        deleteButton.isEnabled = snapshot.rawIds.isNotEmpty()
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 41)
+        } else {
+            refresh()
+        }
     }
 
-    private fun readSnapshot(): ContactSnapshot {
+    private fun refresh() {
+        val snapshot = readSnapshot()
+        val contactReadable = hasPermission(Manifest.permission.READ_CONTACTS)
+        val contactWritable = hasPermission(Manifest.permission.WRITE_CONTACTS)
+        val callLogWritable = hasPermission(Manifest.permission.WRITE_CALL_LOG)
+
+        summary.text = buildString {
+            append("رکوردهای مخاطب: ")
+            append(if (contactReadable) snapshot.contactIds.size else "بدون مجوز خواندن")
+            append("\nسوابق تماس: ")
+            append(if (snapshot.callLogReadable) snapshot.callLogIds.size else "بدون دسترسی خواندن")
+        }
+
+        val lines = mutableListOf<String>()
+        if (snapshot.accounts.isNotEmpty()) {
+            lines += snapshot.accounts.map { "${it.label}: ${it.count}" }
+        }
+        if (!contactWritable) lines += "مجوز حذف مخاطبین داده نشده است."
+        if (!snapshot.callLogReadable) lines += "برای شمارش سوابق تماس، مجوز خواندن سوابق تماس لازم است."
+        if (snapshot.callLogReadable && !callLogWritable) lines += "مجوز حذف سوابق تماس داده نشده است."
+        if (lines.isEmpty()) lines += "موردی برای نمایش وجود ندارد."
+        lines += "توجه: تعداد مخاطبین بر اساس رکوردهای خام است؛ یک شخص ممکن است چند رکورد داشته باشد."
+        details.text = lines.joinToString("\n")
+
+        val canDeleteContacts = contactReadable && contactWritable && snapshot.contactIds.isNotEmpty()
+        val canDeleteCallLogs = snapshot.callLogReadable && callLogWritable && snapshot.callLogIds.isNotEmpty()
+        deleteButton.isEnabled = canDeleteContacts || canDeleteCallLogs
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun readSnapshot(): Snapshot {
         val counts = linkedMapOf<String, Int>()
-        val ids = mutableListOf<Long>()
-        val projection = arrayOf(
-            ContactsContract.RawContacts._ID,
-            ContactsContract.RawContacts.ACCOUNT_NAME,
-            ContactsContract.RawContacts.ACCOUNT_TYPE,
-            ContactsContract.RawContacts.DELETED
-        )
-        contentResolver.query(
-            ContactsContract.RawContacts.CONTENT_URI,
-            projection,
-            "${ContactsContract.RawContacts.DELETED}=0",
-            null,
-            null
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts._ID)
-            val nameCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
-            val typeCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
-            while (cursor.moveToNext()) {
-                ids += cursor.getLong(idCol)
-                val accountName = if (cursor.isNull(nameCol)) "" else cursor.getString(nameCol)
-                val accountType = if (cursor.isNull(typeCol)) "" else cursor.getString(typeCol)
-                val label = when {
-                    accountType.contains("google", true) -> "حساب Google (${accountName.ifBlank { "بدون نام" }})"
-                    accountType.contains("sim", true) || accountType.contains("usim", true) -> "سیم‌کارت"
-                    accountType.isBlank() -> "حافظه گوشی / محلی"
-                    else -> "حساب دیگر: ${accountType}"
+        val contactIds = mutableListOf<Long>()
+
+        if (hasPermission(Manifest.permission.READ_CONTACTS)) {
+            val projection = arrayOf(
+                ContactsContract.RawContacts._ID,
+                ContactsContract.RawContacts.ACCOUNT_NAME,
+                ContactsContract.RawContacts.ACCOUNT_TYPE,
+                ContactsContract.RawContacts.DELETED
+            )
+            try {
+                contentResolver.query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    projection,
+                    "${ContactsContract.RawContacts.DELETED}=0",
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(ContactsContract.RawContacts._ID)
+                    val nameCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+                    val typeCol = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
+                    while (cursor.moveToNext()) {
+                        contactIds += cursor.getLong(idCol)
+                        val accountName = if (cursor.isNull(nameCol)) "" else cursor.getString(nameCol)
+                        val accountType = if (cursor.isNull(typeCol)) "" else cursor.getString(typeCol)
+                        val label = when {
+                            accountType.contains("google", true) -> "حساب Google (${accountName.ifBlank { "بدون نام" }})"
+                            accountType.contains("sim", true) || accountType.contains("usim", true) -> "سیم‌کارت"
+                            accountType.isBlank() -> "حافظه گوشی / محلی"
+                            else -> "حساب دیگر: $accountType"
+                        }
+                        counts[label] = (counts[label] ?: 0) + 1
+                    }
                 }
-                counts[label] = (counts[label] ?: 0) + 1
+            } catch (_: Exception) {
+                // Keep the readable list empty if the system provider denies access.
             }
         }
-        return ContactSnapshot(ids.size, counts.map { AccountCount(it.key, it.value) }, ids)
+
+        val callLogIds = mutableListOf<Long>()
+        val callLogReadable = hasPermission(Manifest.permission.READ_CALL_LOG)
+        if (callLogReadable) {
+            try {
+                contentResolver.query(
+                    CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls._ID),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(CallLog.Calls._ID)
+                    while (cursor.moveToNext()) callLogIds += cursor.getLong(idCol)
+                }
+            } catch (_: Exception) {
+                return Snapshot(contactIds, counts.map { AccountCount(it.key, it.value) }, emptyList(), false)
+            }
+        }
+        return Snapshot(contactIds, counts.map { AccountCount(it.key, it.value) }, callLogIds, callLogReadable)
     }
 
     private fun confirmDelete() {
         val snapshot = readSnapshot()
-        if (snapshot.rawIds.isEmpty()) {
+        val canDeleteContacts = hasPermission(Manifest.permission.WRITE_CONTACTS) &&
+            hasPermission(Manifest.permission.READ_CONTACTS) && snapshot.contactIds.isNotEmpty()
+        val canDeleteCallLogs = hasPermission(Manifest.permission.WRITE_CALL_LOG) &&
+            snapshot.callLogReadable && snapshot.callLogIds.isNotEmpty()
+
+        if (!canDeleteContacts && !canDeleteCallLogs) {
             refresh()
             return
         }
+
+        val contactCount = if (canDeleteContacts) snapshot.contactIds.size else 0
+        val callCount = if (canDeleteCallLogs) snapshot.callLogIds.size else 0
         AlertDialog.Builder(this)
             .setTitle("تأیید نهایی حذف")
-            .setMessage("تعداد ${snapshot.total} رکورد مخاطب از منابعی که اندروید در اختیار برنامه گذاشته حذف می‌شود. اگر همگام‌سازی حساب فعال باشد، حذف ممکن است به حساب ابری منتقل شود. این عملیات را تأیید می‌کنی؟")
+            .setMessage(
+                "این موارد حذف می‌شوند:\nمخاطبین: $contactCount\nسوابق تماس: $callCount\n\n" +
+                    "این عملیات برگشت‌پذیر نیست و فقط مواردی را شامل می‌شود که اندروید اجازه دسترسی به آن‌ها را داده است. ادامه می‌دهی؟"
+            )
             .setNegativeButton("انصراف", null)
-            .setPositiveButton("حذف مخاطبین") { _, _ -> deleteAll(snapshot.rawIds) }
+            .setPositiveButton("حذف موارد انتخاب‌شده") { _, _ ->
+                deleteSelected(snapshot, canDeleteContacts, canDeleteCallLogs)
+            }
             .show()
     }
 
-    private fun deleteAll(ids: List<Long>) {
-        var deleted = 0
-        var failed = 0
-        ids.forEach { id ->
-            try {
-                val uri = ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, id)
-                if (contentResolver.delete(uri, null, null) > 0) deleted++ else failed++
-            } catch (_: Exception) {
-                failed++
+    private fun deleteSelected(snapshot: Snapshot, deleteContacts: Boolean, deleteCallLogs: Boolean) {
+        var contactsDeleted = 0
+        var contactsFailed = 0
+        var callsDeleted = 0
+        var callsFailed = 0
+
+        if (deleteContacts) {
+            snapshot.contactIds.forEach { id ->
+                try {
+                    val uri = ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, id)
+                    if (contentResolver.delete(uri, null, null) > 0) contactsDeleted++ else contactsFailed++
+                } catch (_: Exception) {
+                    contactsFailed++
+                }
             }
         }
-        Toast.makeText(this, "حذف‌شده: $deleted | ناموفق: $failed", Toast.LENGTH_LONG).show()
+
+        if (deleteCallLogs) {
+            snapshot.callLogIds.forEach { id ->
+                try {
+                    val uri = ContentUris.withAppendedId(CallLog.Calls.CONTENT_URI, id)
+                    if (contentResolver.delete(uri, null, null) > 0) callsDeleted++ else callsFailed++
+                } catch (_: Exception) {
+                    callsFailed++
+                }
+            }
+        }
+
+        Toast.makeText(
+            this,
+            "مخاطبین: حذف $contactsDeleted، ناموفق $contactsFailed | تماس‌ها: حذف $callsDeleted، ناموفق $callsFailed",
+            Toast.LENGTH_LONG
+        ).show()
         refresh()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 41 && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
-            refresh()
-        } else {
-            summary.text = "بدون مجوز مخاطبین امکان بررسی وجود ندارد."
-            deleteButton.isEnabled = false
-        }
+        if (requestCode == 41) refresh()
     }
 }
