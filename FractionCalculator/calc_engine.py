@@ -85,5 +85,23 @@ def evaluate_fraction_chain(fractions, operators):
 
 
 def decimal_text(value: Fraction, places=12) -> str:
-    result = f"{float(value):.{places}f}".rstrip("0").rstrip(".")
-    return result if result and result != "-0" else "0"
+    """Convert a rational to a rounded decimal without float overflow."""
+    sign = "-" if value < 0 else ""
+    numerator = abs(value.numerator)
+    denominator = value.denominator
+    whole, remainder = divmod(numerator, denominator)
+    digits = []
+    for _ in range(places + 1):
+        remainder *= 10
+        digit, remainder = divmod(remainder, denominator)
+        digits.append(digit)
+    # Round half up at the requested decimal place.
+    if digits and digits[-1] >= 5:
+        carry = 1
+        for index in range(places - 1, -1, -1):
+            new_digit = digits[index] + carry
+            digits[index] = new_digit % 10
+            carry = new_digit // 10
+        whole += carry
+    fractional = "".join(str(digit) for digit in digits[:places]).rstrip("0")
+    return sign + str(whole) + (("." + fractional) if fractional else "")
