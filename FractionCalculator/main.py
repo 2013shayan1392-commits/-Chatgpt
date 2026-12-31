@@ -206,10 +206,11 @@ class FractionCalculator(BoxLayout):
         actions.add_widget(self._button("= مساوی", self.calculate, GREEN))
         self.add_widget(actions)
 
-        footer = GridLayout(cols=2, spacing=dp(8),
+        footer = GridLayout(cols=3, spacing=dp(8),
                             size_hint_y=None, height=dp(42))
         footer.add_widget(self._button("پاک کردن", self.clear, PANEL, 42))
         footer.add_widget(self._button("تاریخچه", self.show_history, PANEL, 42))
+        footer.add_widget(self._button("درباره", self.show_about, PANEL, 42))
         self.add_widget(footer)
         self.status = label("صورت و مخرج می‌توانند عبارت ریاضی باشند.", 10, MUTED)
         self.status.size_hint_y = None
@@ -377,6 +378,19 @@ class FractionCalculator(BoxLayout):
                 json.dump(rows, file, ensure_ascii=False, indent=2)
         except OSError:
             self.status.text = fa("ذخیره تاریخچه انجام نشد")
+
+    def show_about(self, *_):
+        content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(18))
+        content.add_widget(label("ماشین‌حساب", 24, ACCENT))
+        content.add_widget(label("سازنده: ماشین‌حساب", 16))
+        content.add_widget(label("نسخه 0.1.0", 13, MUTED))
+        content.add_widget(label("محاسبات دقیق کسری و اعشاری", 13, MUTED))
+        close = self._button("بستن", lambda *_: popup.dismiss(), ACCENT)
+        content.add_widget(close)
+        popup = Popup(title=fa("درباره برنامه"), content=content,
+                      size_hint=(0.86, 0.48),
+                      separator_color=get_color_from_hex(ACCENT))
+        popup.open()
 
     def show_history(self, *_):
         content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
