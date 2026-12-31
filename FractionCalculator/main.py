@@ -163,7 +163,8 @@ class FractionCalculator(BoxLayout):
         self.result_panel.add_widget(self.result_hint)
         self.add_widget(self.result_panel)
 
-        self.fraction_area = BoxLayout(orientation="vertical", spacing=dp(8))
+        self.fraction_area = BoxLayout(orientation="vertical", spacing=dp(8),
+                                       size_hint_y=1)
         self.scroll = ScrollView(do_scroll_x=False)
         self.stack = BoxLayout(orientation="vertical", spacing=dp(8),
                                padding=[0, dp(2), 0, dp(8)], size_hint_y=None)
@@ -172,7 +173,8 @@ class FractionCalculator(BoxLayout):
         self.fraction_area.add_widget(self.scroll)
         self.add_widget(self.fraction_area)
 
-        self.normal_area = BoxLayout(orientation="vertical", spacing=dp(8))
+        self.normal_area = BoxLayout(orientation="vertical", spacing=dp(8),
+                                     size_hint_y=None, height=0)
         self.normal_input = TextInput(
             hint_text=fa("مثلاً (12 + 8) ÷ 4"), multiline=False,
             size_hint_y=None, height=dp(58), font_size="20sp",
@@ -219,12 +221,16 @@ class FractionCalculator(BoxLayout):
         normal = mode == "normal"
         self.fraction_area.disabled = normal
         self.fraction_area.opacity = 0 if normal else 1
+        self.fraction_area.size_hint_y = None if normal else 1
+        self.fraction_area.height = 0 if normal else 1
         self.operator_grid.disabled = normal
         self.operator_grid.opacity = 0 if normal else 1
+        self.operator_grid.height = 0 if normal else dp(46)
         self.add_button.disabled = normal
         self.add_button.opacity = 0 if normal else 1
         self.normal_area.disabled = not normal
         self.normal_area.opacity = 1 if normal else 0
+        self.normal_area.height = 1 if normal else 0
         self.mode_normal.background_color = get_color_from_hex(ACCENT if normal else FIELD)
         self.mode_fraction.background_color = get_color_from_hex(ACCENT if not normal else FIELD)
         self.invalidate_result()
