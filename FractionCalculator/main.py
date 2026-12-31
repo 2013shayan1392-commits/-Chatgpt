@@ -28,6 +28,7 @@ TEXT = "#F4F5FA"
 MUTED = "#A3ADBD"
 GREEN = "#53CFA0"
 RED = "#E87583"
+FONT_NAME = "NotoSansArabic.ttf"
 
 
 def fa(value):
@@ -41,7 +42,7 @@ def fa(value):
 
 
 def label(text, size=15, color=TEXT, **kwargs):
-    return Label(text=fa(text), font_size=f"{size}sp",
+    return Label(text=fa(text), font_name=FONT_NAME, font_size=f"{size}sp",
                  color=get_color_from_hex(color), **kwargs)
 
 
@@ -87,6 +88,7 @@ class FractionInput(Panel):
     def _entry(self, hint):
         return TextInput(
             text="1", hint_text=fa(hint), multiline=False, halign="center",
+            font_name=FONT_NAME,
             size_hint_y=None, height=dp(42), font_size="20sp",
             background_normal="", background_active="",
             background_color=get_color_from_hex(FIELD),
@@ -139,7 +141,7 @@ class FractionCalculator(BoxLayout):
         button = Button(text=fa(text), size_hint_y=None, height=dp(height),
                         background_normal="", background_down="",
                         background_color=get_color_from_hex(color),
-                        color=get_color_from_hex(TEXT), font_size="15sp")
+                        color=get_color_from_hex(TEXT), font_name=FONT_NAME, font_size="15sp")
         button.bind(on_release=callback)
         return button
 
@@ -177,6 +179,7 @@ class FractionCalculator(BoxLayout):
                                      size_hint_y=None, height=0)
         self.normal_input = TextInput(
             hint_text=fa("مثلاً (12 + 8) ÷ 4"), multiline=False,
+            font_name=FONT_NAME,
             size_hint_y=None, height=dp(58), font_size="20sp",
             background_normal="", background_active="",
             background_color=get_color_from_hex(FIELD),
@@ -387,7 +390,7 @@ class FractionCalculator(BoxLayout):
         content.add_widget(label("محاسبات دقیق کسری و اعشاری", 13, MUTED))
         close = self._button("بستن", lambda *_: popup.dismiss(), ACCENT)
         content.add_widget(close)
-        popup = Popup(title=fa("درباره برنامه"), content=content,
+        popup = Popup(title=fa("درباره برنامه"), title_font=FONT_NAME, content=content,
                       size_hint=(0.86, 0.48),
                       separator_color=get_color_from_hex(ACCENT))
         popup.open()
@@ -413,7 +416,7 @@ class FractionCalculator(BoxLayout):
             content.add_widget(scroll)
         close = self._button("بستن", lambda *_: popup.dismiss(), ACCENT)
         content.add_widget(close)
-        popup = Popup(title=fa("تاریخچه محاسبات"), content=content,
+        popup = Popup(title=fa("تاریخچه محاسبات"), title_font=FONT_NAME, content=content,
                       size_hint=(0.92, 0.76),
                       separator_color=get_color_from_hex(ACCENT))
         popup.open()
