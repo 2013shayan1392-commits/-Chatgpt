@@ -1,4 +1,6 @@
 from fractions import Fraction
+import json
+import os
 
 from kivy.app import App
 from kivy.core.window import Window
@@ -126,6 +128,7 @@ class FractionCalculator(BoxLayout):
         self.cards = []
         self.operators = []
         self.history = []
+        self._load_history()
         self.last_result = None
         self.show_decimal = False
         self.mode = "fraction"
@@ -300,6 +303,7 @@ class FractionCalculator(BoxLayout):
             self.show_decimal = False
             self.history.insert(0, (expression, result))
             self.history = self.history[:100]
+            self._save_history()
             self._render_result()
         except Exception as exc:
             self.result_area.clear_widgets()
@@ -339,6 +343,33 @@ class FractionCalculator(BoxLayout):
         self.add_fraction()
         self.invalidate_result()
         self.status.text = fa("پاک شد")
+
+    def _history_path(self):
+        return os.path.join(App.get_running_app().user_data_dir, "history.json")
+
+    def _load_history(self):
+        try:
+            with open(self._history_path(), "r", encoding="utf-8") as file:
+                rows = json.load(file)
+            self.history = [
+                (row["expression"], Fraction(row["numerator"], row["denominator"]))
+                for row in rows[:100]
+            ]
+        except (OSError, ValueError, KeyError, TypeError):
+            self.history = []
+
+    def _save_history(self):
+        try:
+            rows = [
+                {"expression": expression,
+                 "numerator": value.numerator,
+                 "denominator": value.denominator}
+                for expression, value in self.history[:100]
+            ]
+            with open(self._history_path(), "w", encoding="utf-8") as file:
+                json.dump(rows, file, ensure_ascii=False, indent=2)
+        except OSError:
+            self.status.text = fa("ذخیره تاریخچه انجام نشد")
 
     def show_history(self, *_):
         content = BoxLayout(orientation="vertical", spacing=dp(8), padding=dp(12))
