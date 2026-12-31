@@ -230,7 +230,8 @@ class FractionCalculator(BoxLayout):
         self.add_button.opacity = 0 if normal else 1
         self.normal_area.disabled = not normal
         self.normal_area.opacity = 1 if normal else 0
-        self.normal_area.height = 1 if normal else 0
+        self.normal_area.size_hint_y = 1 if normal else None
+        self.normal_area.height = 0 if not normal else 1
         self.mode_normal.background_color = get_color_from_hex(ACCENT if normal else FIELD)
         self.mode_fraction.background_color = get_color_from_hex(ACCENT if not normal else FIELD)
         self.invalidate_result()
