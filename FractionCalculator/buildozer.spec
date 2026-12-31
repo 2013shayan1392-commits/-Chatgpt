@@ -1,5 +1,5 @@
 [app]
-title = Fraction Calculator
+title = ماشین‌حساب
 package.name = fractioncalculator
 package.domain = com.shayan
 source.dir = .
@@ -15,6 +15,7 @@ warn_on_root = 1
 
 [android]
 android.api = 35
+android.build_tools_version = 35.0.0
 android.minapi = 23
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
