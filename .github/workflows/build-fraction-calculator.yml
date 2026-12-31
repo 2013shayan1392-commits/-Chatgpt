@@ -55,6 +55,12 @@ jobs:
         working-directory: FractionCalculator
         run: python make_icon.py
 
+      - name: Isolate Buildozer Gradle project
+        run: |
+          # The repository root belongs to the separate ShayanPhone Gradle project.
+          # Buildozer's generated Gradle project must not inherit that settings file.
+          rm -f settings.gradle.kts
+
       - name: Build debug APK
         working-directory: FractionCalculator
         run: buildozer android debug
