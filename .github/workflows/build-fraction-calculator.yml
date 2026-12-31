@@ -57,7 +57,7 @@ jobs:
 
       - name: Bundle Persian font
         run: |
-          curl -fL --retry 3 "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwght%5D.ttf" -o FractionCalculator/NotoSansArabic.ttf
+          curl -fL --retry 3 "https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwdth%2Cwght%5D.ttf" -o FractionCalculator/NotoSansArabic.ttf
           test -s FractionCalculator/NotoSansArabic.ttf
 
       - name: Isolate Buildozer Gradle project
