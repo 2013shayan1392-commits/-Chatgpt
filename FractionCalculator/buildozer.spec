@@ -18,6 +18,10 @@ android.sdk_path = /usr/local/lib/android/sdk
 android.accept_sdk_license = True
 android.skip_update = True
 
+# Pin python-for-android to a release using CPython 3.11.
+# Newer floating revisions selected CPython 3.14 and produced unsupported cp314 wheels.
+p4a.branch = v2024.01.21
+
 [buildozer]
 log_level = 2
 warn_on_root = 1
