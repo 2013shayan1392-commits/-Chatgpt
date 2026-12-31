@@ -28,7 +28,7 @@ TEXT = "#F4F5FA"
 MUTED = "#A3ADBD"
 GREEN = "#53CFA0"
 RED = "#E87583"
-FONT_NAME = "NotoSansArabic.ttf"
+FONT_NAME = "NotoSansArabic.ttf"  # Bundled in the APK by the build workflow
 
 
 def fa(value):
