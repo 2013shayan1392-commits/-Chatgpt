@@ -1,4 +1,4 @@
-"""Exact rational arithmetic engine for the Fraction Calculator prototype."""
+"""Exact arithmetic engine for the Fraction Calculator."""
 from fractions import Fraction
 import ast
 import operator as op
@@ -14,11 +14,9 @@ _UNARY = {ast.UAdd: op.pos, ast.USub: op.neg}
 
 
 def evaluate_numeric_expression(expression: str) -> Fraction:
-    """Evaluate a small arithmetic expression exactly; never use eval()."""
-    expression = expression.strip()
-    if not expression:
+    """Safely evaluate numeric expressions with exact rational arithmetic."""
+    if not expression.strip():
         raise ValueError("عبارت خالی است")
-
     try:
         tree = ast.parse(expression, mode="eval")
     except SyntaxError as exc:
@@ -27,8 +25,7 @@ def evaluate_numeric_expression(expression: str) -> Fraction:
     def visit(node):
         if isinstance(node, ast.Expression):
             return visit(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            # Preserve decimal input exactly (e.g. 0.1 -> 1/10).
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
             return Fraction(str(node.value))
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
             left, right = visit(node.left), visit(node.right)
@@ -41,9 +38,7 @@ def evaluate_numeric_expression(expression: str) -> Fraction:
                 result = _BINOPS[type(node.op)](left, right)
             except ZeroDivisionError as exc:
                 raise ValueError("تقسیم بر صفر مجاز نیست") from exc
-            if not isinstance(result, Fraction):
-                result = Fraction(result)
-            return result
+            return result if isinstance(result, Fraction) else Fraction(result)
         if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY:
             return _UNARY[type(node.op)](visit(node.operand))
         raise ValueError("فقط عدد، پرانتز و عملگرهای + - * / ** مجازند")
@@ -60,27 +55,32 @@ def evaluate_fraction(numerator: str, denominator: str) -> Fraction:
 
 
 def evaluate_fraction_chain(fractions, operators):
-    """Evaluate a left-to-right chain of Fraction values."""
+    """Evaluate fraction operations with normal arithmetic precedence."""
     if not fractions:
         raise ValueError("حداقل یک کسر وارد کن")
     if len(operators) != len(fractions) - 1:
         raise ValueError("عملگرها کامل نیستند")
 
-    result = fractions[0]
+    # First resolve multiplication and division, left to right.
+    values = [fractions[0]]
+    low_ops = []
     for symbol, value in zip(operators, fractions[1:]):
-        try:
-            if symbol == "+":
-                result += value
-            elif symbol == "−":
-                result -= value
-            elif symbol == "×":
-                result *= value
-            elif symbol == "÷":
-                result /= value
-            else:
-                raise ValueError("عملگر ناشناخته است")
-        except ZeroDivisionError as exc:
-            raise ValueError("تقسیم بر صفر مجاز نیست") from exc
+        if symbol == "×":
+            values[-1] *= value
+        elif symbol == "÷":
+            try:
+                values[-1] /= value
+            except ZeroDivisionError as exc:
+                raise ValueError("تقسیم بر صفر مجاز نیست") from exc
+        elif symbol in ("+", "−"):
+            low_ops.append(symbol)
+            values.append(value)
+        else:
+            raise ValueError("عملگر ناشناخته است")
+
+    result = values[0]
+    for symbol, value in zip(low_ops, values[1:]):
+        result = result + value if symbol == "+" else result - value
     return result
 
 
