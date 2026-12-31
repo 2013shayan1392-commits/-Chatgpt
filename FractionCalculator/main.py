@@ -193,25 +193,35 @@ class FractionCalculator(BoxLayout):
         self.normal_area.disabled = True
         self.add_widget(self.normal_area)
 
-        self.operator_grid = GridLayout(cols=4, spacing=dp(7),
-                                        size_hint_y=None, height=dp(46))
-        for symbol in self.OPS:
-            self.operator_grid.add_widget(
-                self._button(symbol, lambda _b, s=symbol: self.set_all_operators(s),
-                             ACCENT if symbol == "+" else FIELD, 46)
-            )
-        self.add_widget(self.operator_grid)
+        # Calculator-style keypad shared by both modes.
+        self.keypad = GridLayout(cols=4, spacing=dp(7),
+                                 size_hint_y=None, height=dp(5 * 54 + 4 * 7))
+        keys = [
+            ("C", self.clear, RED), ("÷", lambda *_: self.insert_operator("÷"), ACCENT),
+            ("×", lambda *_: self.insert_operator("×"), ACCENT), ("⌫", self.backspace, FIELD),
+            ("7", lambda *_: self.insert_text("7"), FIELD),
+            ("8", lambda *_: self.insert_text("8"), FIELD),
+            ("9", lambda *_: self.insert_text("9"), FIELD),
+            ("−", lambda *_: self.insert_operator("−"), ACCENT),
+            ("4", lambda *_: self.insert_text("4"), FIELD),
+            ("5", lambda *_: self.insert_text("5"), FIELD),
+            ("6", lambda *_: self.insert_text("6"), FIELD),
+            ("+", lambda *_: self.insert_operator("+"), ACCENT),
+            ("1", lambda *_: self.insert_text("1"), FIELD),
+            ("2", lambda *_: self.insert_text("2"), FIELD),
+            ("3", lambda *_: self.insert_text("3"), FIELD),
+            ("^", lambda *_: self.insert_text("**"), ACCENT),
+            ("⅟", self.add_fraction, GREEN),
+            ("0", lambda *_: self.insert_text("0"), FIELD),
+            (".", lambda *_: self.insert_text("."), FIELD),
+            ("=", self.calculate, GREEN),
+        ]
+        for caption, callback, color in keys:
+            self.keypad.add_widget(self._button(caption, callback, color, 54))
+        self.add_widget(self.keypad)
 
-        actions = GridLayout(cols=2, spacing=dp(8),
-                             size_hint_y=None, height=dp(46))
-        self.add_button = self._button("+ افزودن کسر", lambda *_: self.add_fraction(), PANEL)
-        actions.add_widget(self.add_button)
-        actions.add_widget(self._button("= مساوی", self.calculate, GREEN))
-        self.add_widget(actions)
-
-        footer = GridLayout(cols=3, spacing=dp(8),
+        footer = GridLayout(cols=2, spacing=dp(8),
                             size_hint_y=None, height=dp(42))
-        footer.add_widget(self._button("پاک کردن", self.clear, PANEL, 42))
         footer.add_widget(self._button("تاریخچه", self.show_history, PANEL, 42))
         footer.add_widget(self._button("درباره", self.show_about, PANEL, 42))
         self.add_widget(footer)
@@ -220,6 +230,48 @@ class FractionCalculator(BoxLayout):
         self.status.height = dp(20)
         self.add_widget(self.status)
 
+    def _active_input(self):
+        if self.mode == "normal":
+            return self.normal_input
+        for card in self.cards:
+            if card.numerator.focus:
+                return card.numerator
+            if card.denominator.focus:
+                return card.denominator
+        return self.cards[-1].numerator if self.cards else None
+
+    def insert_text(self, value):
+        field = self._active_input()
+        if field is None:
+            return
+        if field.text == "1" and not field.focus:
+            field.text = ""
+        field.insert_text(value)
+        field.focus = True
+        self.invalidate_result()
+
+    def insert_operator(self, symbol):
+        if self.mode == "normal":
+            self.normal_input.insert_text(" " + symbol + " ")
+            self.normal_input.focus = True
+        elif len(self.operators) == 1:
+            self.operators[0] = symbol
+            self._refresh_stack()
+        elif len(self.operators) > 1:
+            self.operators[-1] = symbol
+            self._refresh_stack()
+        else:
+            self.status.text = fa("برای عمل بین کسرها، دکمه ⅟ را بزن")
+        self.invalidate_result()
+
+    def backspace(self, *_):
+        field = self._active_input()
+        if field is None:
+            return
+        field.text = field.text[:-1]
+        field.focus = True
+        self.invalidate_result()
+
     def switch_mode(self, mode):
         self.mode = mode
         normal = mode == "normal"
@@ -227,11 +279,7 @@ class FractionCalculator(BoxLayout):
         self.fraction_area.opacity = 0 if normal else 1
         self.fraction_area.size_hint_y = None if normal else 1
         self.fraction_area.height = 0 if normal else 1
-        self.operator_grid.disabled = normal
-        self.operator_grid.opacity = 0 if normal else 1
-        self.operator_grid.height = 0 if normal else dp(46)
-        self.add_button.disabled = normal
-        self.add_button.opacity = 0 if normal else 1
+        self.keypad.disabled = False
         self.normal_area.disabled = not normal
         self.normal_area.opacity = 1 if normal else 0
         self.normal_area.size_hint_y = 1 if normal else None
