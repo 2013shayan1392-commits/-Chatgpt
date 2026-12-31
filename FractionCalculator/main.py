@@ -252,7 +252,8 @@ class FractionCalculator(BoxLayout):
 
     def insert_operator(self, symbol):
         if self.mode == "normal":
-            self.normal_input.insert_text(" " + symbol + " ")
+            normal_symbol = {"×": "*", "÷": "/", "−": "-"}.get(symbol, symbol)
+            self.normal_input.insert_text(" " + normal_symbol + " ")
             self.normal_input.focus = True
         elif len(self.operators) == 1:
             self.operators[0] = symbol
